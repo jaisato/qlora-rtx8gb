@@ -1,0 +1,160 @@
+# QLoRA Laptop RTX 8 GB
+
+Proyecto listo para afinar un modelo tipo Llama en un portátil con una GPU NVIDIA de 8 GB VRAM, 64 GB RAM DDR5 y CPU Intel i9-14900HX.
+
+El perfil está diseñado para priorizar estabilidad: QLoRA en 4 bits, NF4, LoRA pequeño, `micro_batch_size=1`, `gradient_checkpointing` y acumulación de gradiente.
+
+## 1. Instalación
+
+### Linux / WSL2 recomendado
+
+```bash
+cd qlora-rtx8gb
+bash install_linux_cuda.sh
+```
+
+### Windows PowerShell
+
+```powershell
+cd qlora-rtx8gb
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+.\install_windows_cuda.ps1
+```
+
+Si el comando de PyTorch falla por driver/CUDA, cambia `cu128` por `cu126` en el script de instalación o usa el selector oficial de PyTorch.
+
+## 2. Login de Hugging Face
+
+Para modelos Llama de Meta normalmente necesitas aceptar licencia y autenticarte:
+
+```bash
+hf auth login
+```
+
+También funciona el comando antiguo en algunos entornos:
+
+```bash
+huggingface-cli login
+```
+
+## 3. Formato del dataset
+
+Guarda tus datos en JSONL. Se soportan dos esquemas.
+
+### Prompt / respuesta
+
+```jsonl
+{"system":"Eres un asistente técnico.","prompt":"Explica QLoRA en una frase.","response":"QLoRA afina adaptadores LoRA sobre un modelo base cuantizado en 4 bits para reducir memoria."}
+```
+
+También acepta `instruction`/`input`/`output`, `question`/`answer` y `completion`.
+
+### Chat messages
+
+```jsonl
+{"messages":[{"role":"system","content":"Responde en español."},{"role":"user","content":"¿Qué guardo al final?"},{"role":"assistant","content":"Guarda el adaptador LoRA y el tokenizer; el modelo base queda referenciado aparte."}]}
+```
+
+Por defecto se entrena solo la última respuesta del `assistant`; el prompt queda enmascarado con `-100`.
+
+## 4. Prueba rápida
+
+```bash
+source .venv/bin/activate  # Linux/WSL2
+# .\.venv\Scripts\Activate.ps1  # Windows
+
+accelerate launch --config_file accel.yaml train.py \
+  --config configs/rtx8gb_llama3_2_3b.yaml \
+  --train_file data/sample.jsonl \
+  --output_dir outputs/smoke \
+  --max_steps 5
+```
+
+## 5. Entrenamiento recomendado para tu portátil
+
+Perfil seguro, recomendado para empezar:
+
+```bash
+accelerate launch --config_file accel.yaml train.py \
+  --config configs/rtx8gb_llama3_2_3b.yaml \
+  --train_file data/tu_dataset.jsonl \
+  --output_dir outputs/mi_adapter_3b
+```
+
+Perfil 7B/8B ajustado a 8 GB VRAM:
+
+```bash
+accelerate launch --config_file accel.yaml train.py \
+  --config configs/rtx8gb_llama7b_tight.yaml \
+  --train_file data/tu_dataset.jsonl \
+  --output_dir outputs/mi_adapter_7b
+```
+
+Para usar otro Llama:
+
+```bash
+accelerate launch --config_file accel.yaml train.py \
+  --config configs/rtx8gb_llama7b_tight.yaml \
+  --model meta-llama/Meta-Llama-3.1-8B-Instruct \
+  --train_file data/tu_dataset.jsonl \
+  --output_dir outputs/mi_adapter_llama31_8b
+```
+
+## 6. Inferencia con el adaptador
+
+```bash
+python inference.py \
+  --adapter_dir outputs/mi_adapter_3b/adapter \
+  --prompt "Resume las ventajas de QLoRA en 3 puntos."
+```
+
+Modo interactivo:
+
+```bash
+python inference.py --adapter_dir outputs/mi_adapter_3b/adapter --interactive
+```
+
+## 7. Fusionar adaptador y modelo base
+
+No es necesario para usarlo. Hazlo solo si quieres exportar un modelo fusionado. Usa CPU/RAM; con 64 GB RAM debería ser razonable para 7B/8B.
+
+```bash
+python merge_adapter.py \
+  --adapter_dir outputs/mi_adapter_3b/adapter \
+  --output_dir outputs/mi_modelo_fusionado
+```
+
+## 8. Parámetros clave para 8 GB VRAM
+
+- `micro_batch_size: 1` debe quedarse en 1.
+- Para subir batch efectivo, sube `gradient_accumulation_steps`.
+- Si hay OOM, baja primero `max_seq_length` de 1024 a 768, 640 o 512.
+- Si sigue fallando, usa `lora.r: 8` o `lora.r: 4` y `target_modules: auto_slim`.
+- Evita `auto_full` en 7B/8B salvo que aceptes más riesgo de OOM.
+
+## 9. Diagnóstico
+
+```bash
+python -m qlora_laptop.check_env
+nvidia-smi
+```
+
+Si aparece `CUDA out of memory`, prueba:
+
+```bash
+accelerate launch --config_file accel.yaml train.py \
+  --config configs/rtx8gb_llama7b_tight.yaml \
+  --train_file data/tu_dataset.jsonl \
+  --max_seq_length 512 \
+  --gradient_accumulation_steps 24
+```
+
+## 10. Qué se guarda
+
+La salida principal está en:
+
+```text
+outputs/.../adapter/
+```
+
+Esa carpeta contiene los pesos LoRA, configuración PEFT y tokenizer. Es la opción recomendada para versionar o compartir. No dupliques el modelo base salvo que tengas permiso y espacio.

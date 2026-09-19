@@ -1,0 +1,53 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+
+# Virtual environments
+.venv/
+venv/
+
+# Secrets / environment files (only the examples are versioned)
+.env
+.env.*
+*.env
+!.env.example
+!.env.*.example
+!*.env.example
+
+# Data: training datasets are ignored. Only the tiny data/sample.jsonl used by
+# the README quickstart and configs/*.yaml is versioned.
+data/**
+!data/**/
+!data/**/.gitkeep
+!data/sample.jsonl
+
+# Training outputs, checkpoints and heavy artifacts
+outputs/
+storage/
+wandb/
+.cache/
+*.safetensors
+*.bin
+*.pt
+chroma_db/
+qdrant_storage/
+.qdrant/
+.langfuse-db/
+
+# Logs
+*.log
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,48 @@
+# Perfil recomendado para tu portátil: RTX laptop 8 GB VRAM + i9-14900HX + 64 GB RAM.
+# Base Llama pequeña y segura para pruebas reales sin OOM frecuentes.
+model:
+  model_id: meta-llama/Llama-3.2-3B-Instruct
+  trust_remote_code: false
+  use_4bit: true
+  bnb_4bit_quant_type: nf4
+  bnb_4bit_use_double_quant: true
+  attn_implementation: sdpa
+  gradient_checkpointing: true
+  torch_dtype: auto
+
+data:
+  train_file: data/sample.jsonl
+  eval_file: null
+  validation_split: 0.0
+  max_seq_length: 1024
+  preprocessing_num_proc: 8
+  train_on_inputs: false
+  default_system_prompt: "Eres un asistente útil, preciso y conciso."
+
+lora:
+  r: 16
+  alpha: 32
+  dropout: 0.05
+  # auto_slim = q_proj + v_proj si existen. Más seguro en 8 GB.
+  # Usa auto_full para q/k/v/o + MLP si quieres más calidad y aceptas más VRAM.
+  target_modules: auto_slim
+  bias: none
+
+training:
+  output_dir: outputs/llama3_2_3b_qlora
+  micro_batch_size: 1
+  gradient_accumulation_steps: 8
+  learning_rate: 0.0002
+  max_steps: 800
+  num_train_epochs: 1.0
+  warmup_ratio: 0.03
+  lr_scheduler_type: cosine
+  logging_steps: 10
+  save_steps: 100
+  eval_steps: 100
+  save_total_limit: 3
+  dataloader_num_workers: 4
+  optim: paged_adamw_8bit
+  group_by_length: true
+  report_to: none
+  seed: 42

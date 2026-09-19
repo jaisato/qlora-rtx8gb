@@ -1,0 +1,46 @@
+# Perfil ajustado para 7B/8B en 8 GB VRAM. Es más lento y sensible a OOM.
+# Requiere dataset limpio y secuencias moderadas.
+model:
+  model_id: meta-llama/Llama-2-7b-hf
+  trust_remote_code: false
+  use_4bit: true
+  bnb_4bit_quant_type: nf4
+  bnb_4bit_use_double_quant: true
+  attn_implementation: sdpa
+  gradient_checkpointing: true
+  torch_dtype: auto
+
+data:
+  train_file: data/sample.jsonl
+  eval_file: null
+  validation_split: 0.0
+  max_seq_length: 768
+  preprocessing_num_proc: 8
+  train_on_inputs: false
+  default_system_prompt: "Eres un asistente útil, preciso y conciso."
+
+lora:
+  r: 8
+  alpha: 16
+  dropout: 0.05
+  target_modules: auto_slim
+  bias: none
+
+training:
+  output_dir: outputs/llama7b_qlora_8gb
+  micro_batch_size: 1
+  gradient_accumulation_steps: 16
+  learning_rate: 0.0002
+  max_steps: 800
+  num_train_epochs: 1.0
+  warmup_ratio: 0.03
+  lr_scheduler_type: cosine
+  logging_steps: 10
+  save_steps: 100
+  eval_steps: 100
+  save_total_limit: 3
+  dataloader_num_workers: 4
+  optim: paged_adamw_8bit
+  group_by_length: true
+  report_to: none
+  seed: 42
