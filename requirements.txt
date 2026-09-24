@@ -1,5 +1,5 @@
 # Instala PyTorch por separado con el índice CUDA correcto; ver install_*.sh/ps1.
-transformers==5.9.0
+transformers==5.10.1
 accelerate==1.13.0
 peft==0.19.1
 bitsandbytes==0.49.2
