@@ -11,7 +11,7 @@ import importlib
 import inspect
 import sys
 import types
-from typing import Any, Dict, List
+from typing import Any
 
 import pytest
 
@@ -48,17 +48,21 @@ class FakeTokenizer:
     """Tokenizador de juguete: un id por carácter, BOS=1 y EOS=2."""
 
     bos_token_id = 1
+    eos_token_id = 2
     eos_token = "\x02"
 
-    def __init__(self, chat_template: str | None) -> None:
+    def __init__(self, chat_template: str | None, add_eos_token: bool = False) -> None:
         self.chat_template = chat_template
+        self.add_eos_token = add_eos_token
 
-    def apply_chat_template(self, messages: List[Dict[str, str]], tokenize: bool, add_generation_prompt: bool) -> str:
+    def apply_chat_template(self, messages: list[dict[str, str]], tokenize: bool, add_generation_prompt: bool) -> str:
         text = "\x01" + "".join(f"<{m['role']}>{m['content']}\x02" for m in messages)
         return text + ("<assistant>" if add_generation_prompt else "")
 
     def __call__(self, text: str, truncation: bool, max_length: int, padding: bool, add_special_tokens: bool):
         ids = ([self.bos_token_id] if add_special_tokens else []) + [ord(c) for c in text]
+        if add_special_tokens and self.add_eos_token:
+            ids.append(self.eos_token_id)
         ids = ids[:max_length]
         return {"input_ids": ids, "attention_mask": [1] * len(ids)}
 
@@ -88,6 +92,36 @@ def test_plain_text_fallback_ends_with_eos(train: Any) -> None:
     assert out["labels"][-1] == 2
 
 
+def test_plain_text_fallback_does_not_duplicate_tokenizer_eos(train: Any) -> None:
+    tok = FakeTokenizer(chat_template=None, add_eos_token=True)
+    out = train.tokenize_prompt_response({"prompt": "hola", "response": "adios"}, tok, DATA_CFG)
+    assert out["input_ids"][-1] == 2
+    assert out["input_ids"][-2] != 2
+    assert out["input_ids"].count(2) == 1
+    trained = [i for i, label in zip(out["input_ids"], out["labels"]) if label != -100]
+    # El EOS que el tokenizador añade al prompt suelto no desplaza la máscara.
+    assert "".join(chr(i) for i in trained[:-1]).endswith("adios\n")
+    assert "### Asistente:" not in "".join(chr(i) for i in trained)
+    assert chr(trained[0]) == "a"
+
+
+def test_plain_text_messages_do_not_duplicate_tokenizer_eos(train: Any) -> None:
+    tok = FakeTokenizer(chat_template=None, add_eos_token=True)
+    record = {"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]}
+    for train_on_inputs in (True, False):
+        out = train.tokenize_messages_record(record, tok, {**DATA_CFG, "train_on_inputs": train_on_inputs})
+        assert out["input_ids"][-1] == 2
+        assert out["input_ids"].count(2) == 1
+
+
+def test_plain_text_messages_with_train_on_inputs_end_with_eos(train: Any) -> None:
+    tok = FakeTokenizer(chat_template=None)
+    record = {"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]}
+    out = train.tokenize_messages_record(record, tok, {**DATA_CFG, "train_on_inputs": True})
+    assert out["input_ids"][-1] == 2
+    assert out["input_ids"].count(2) == 1
+
+
 def test_messages_with_train_on_inputs_keep_single_bos(train: Any) -> None:
     tok = FakeTokenizer(chat_template="x")
     record = {"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]}
@@ -95,7 +129,7 @@ def test_messages_with_train_on_inputs_keep_single_bos(train: Any) -> None:
     assert out["input_ids"].count(1) == 1
 
 
-def _fake_training_arguments(field_names: List[str]) -> type:
+def _fake_training_arguments(field_names: list[str]) -> type:
     params = [inspect.Parameter(n, inspect.Parameter.KEYWORD_ONLY, default=None) for n in field_names]
 
     class FakeTrainingArguments:

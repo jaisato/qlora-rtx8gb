@@ -4,7 +4,7 @@ import argparse
 import os
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True,max_split_size_mb:128")
@@ -35,8 +35,8 @@ def choose_dtype() -> torch.dtype:
     return torch.float16
 
 
-def render_prompt(tokenizer: Any, system: Optional[str], prompt: str) -> str:
-    messages: List[Dict[str, str]] = []
+def render_prompt(tokenizer: Any, system: str | None, prompt: str) -> str:
+    messages: list[dict[str, str]] = []
     if system:
         messages.append({"role": "system", "content": system})
     messages.append({"role": "user", "content": prompt})
