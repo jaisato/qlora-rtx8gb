@@ -1,0 +1,117 @@
+"""Pruebas de los helpers puros de train.py sin instalar la pila de ML.
+
+train.py importa torch, datasets, peft y transformers al cargarse; aquí se
+sustituyen por módulos vacíos sólo durante la importación, porque las funciones
+probadas no los usan.
+"""
+
+from __future__ import annotations
+
+import importlib
+import inspect
+import sys
+import types
+from typing import Any, Dict, List
+
+import pytest
+
+HEAVY = ["torch", "yaml", "datasets", "peft", "transformers"]
+
+
+@pytest.fixture()
+def train(monkeypatch: pytest.MonkeyPatch) -> Any:
+    for name in HEAVY:
+        stub = types.ModuleType(name)
+        for attr in [
+            "DatasetDict",
+            "load_dataset",
+            "LoraConfig",
+            "TaskType",
+            "get_peft_model",
+            "prepare_model_for_kbit_training",
+            "AutoModelForCausalLM",
+            "AutoTokenizer",
+            "BitsAndBytesConfig",
+            "Trainer",
+            "TrainingArguments",
+            "set_seed",
+        ]:
+            setattr(stub, attr, object)
+        monkeypatch.setitem(sys.modules, name, stub)
+    monkeypatch.delitem(sys.modules, "qlora_laptop.train", raising=False)
+    module = importlib.import_module("qlora_laptop.train")
+    yield module
+    sys.modules.pop("qlora_laptop.train", None)
+
+
+class FakeTokenizer:
+    """Tokenizador de juguete: un id por carácter, BOS=1 y EOS=2."""
+
+    bos_token_id = 1
+    eos_token = "\x02"
+
+    def __init__(self, chat_template: str | None) -> None:
+        self.chat_template = chat_template
+
+    def apply_chat_template(self, messages: List[Dict[str, str]], tokenize: bool, add_generation_prompt: bool) -> str:
+        text = "\x01" + "".join(f"<{m['role']}>{m['content']}\x02" for m in messages)
+        return text + ("<assistant>" if add_generation_prompt else "")
+
+    def __call__(self, text: str, truncation: bool, max_length: int, padding: bool, add_special_tokens: bool):
+        ids = ([self.bos_token_id] if add_special_tokens else []) + [ord(c) for c in text]
+        ids = ids[:max_length]
+        return {"input_ids": ids, "attention_mask": [1] * len(ids)}
+
+
+DATA_CFG = {"max_seq_length": 4096, "train_on_inputs": False, "default_system_prompt": None}
+
+
+def test_chat_template_does_not_get_a_second_bos(train: Any) -> None:
+    tok = FakeTokenizer(chat_template="x")
+    out = train.tokenize_prompt_response({"prompt": "hola", "response": "adios"}, tok, DATA_CFG)
+    assert out["input_ids"][:2] != [1, 1]
+    assert out["input_ids"].count(1) == 1
+
+
+def test_prompt_is_masked_and_response_is_trained(train: Any) -> None:
+    tok = FakeTokenizer(chat_template="x")
+    out = train.tokenize_prompt_response({"prompt": "hola", "response": "adios"}, tok, DATA_CFG)
+    trained = [i for i, label in zip(out["input_ids"], out["labels"]) if label != -100]
+    assert "".join(chr(i) for i in trained).startswith("adios")
+
+
+def test_plain_text_fallback_ends_with_eos(train: Any) -> None:
+    tok = FakeTokenizer(chat_template=None)
+    out = train.tokenize_prompt_response({"prompt": "hola", "response": "adios"}, tok, DATA_CFG)
+    assert out["input_ids"][0] == 1
+    assert out["input_ids"][-1] == 2
+    assert out["labels"][-1] == 2
+
+
+def test_messages_with_train_on_inputs_keep_single_bos(train: Any) -> None:
+    tok = FakeTokenizer(chat_template="x")
+    record = {"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]}
+    out = train.tokenize_messages_record(record, tok, {**DATA_CFG, "train_on_inputs": True})
+    assert out["input_ids"].count(1) == 1
+
+
+def _fake_training_arguments(field_names: List[str]) -> type:
+    params = [inspect.Parameter(n, inspect.Parameter.KEYWORD_ONLY, default=None) for n in field_names]
+
+    class FakeTrainingArguments:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+    FakeTrainingArguments.__signature__ = inspect.Signature(params)  # type: ignore[attr-defined]
+    return FakeTrainingArguments
+
+
+def test_group_by_length_is_translated_for_transformers_5(train: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    fields = ["output_dir", "train_sampling_strategy", "warmup_steps", "eval_strategy"]
+    monkeypatch.setattr(train, "TrainingArguments", _fake_training_arguments(fields))
+    monkeypatch.setattr(train, "dtype_to_flags", lambda _dtype: {"bf16": False, "fp16": False})
+    cfg = {"training": {"output_dir": "out", "group_by_length": True, "warmup_ratio": 0.05}, "model": {}}
+    args = train.make_training_args(cfg, has_eval=False, compute_dtype=None)
+    assert args.kwargs["train_sampling_strategy"] == "group_by_length"
+    assert args.kwargs["warmup_steps"] == 0.05
+    assert "group_by_length" not in args.kwargs

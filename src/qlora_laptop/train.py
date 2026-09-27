@@ -5,11 +5,10 @@ from qlora_laptop.data import clean_messages
 import argparse
 import copy
 import inspect
-import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, List, Optional
 
 # Reduce fragmentación y ruido en portátiles con 8 GB VRAM.
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
@@ -215,6 +214,10 @@ def render_chat(tokenizer: Any, messages: List[Dict[str, str]], add_generation_p
     return "\n".join(parts)
 
 
+def uses_chat_template(tokenizer: Any) -> bool:
+    return bool(getattr(tokenizer, "chat_template", None))
+
+
 
 
 def tokenize_text_pair(
@@ -224,19 +227,28 @@ def tokenize_text_pair(
     max_seq_length: int,
     train_on_inputs: bool,
 ) -> Optional[Dict[str, List[int]]]:
+    # Las plantillas de chat ya escriben sus tokens especiales (Llama 3 empieza
+    # por `{{ bos_token }}`); con add_special_tokens=True el tokenizador añadía
+    # otro BOS delante y cada ejemplo se entrenaba con un BOS duplicado que el
+    # modelo nunca ve al generar. Sin plantilla, el texto plano no lleva ni BOS
+    # ni EOS: se deja que el tokenizador ponga el BOS y se añade el EOS al
+    # final para que el modelo aprenda a terminar la respuesta.
+    templated = uses_chat_template(tokenizer)
+    if not templated and getattr(tokenizer, "eos_token", None):
+        full_text = f"{full_text}{tokenizer.eos_token}"
     full = tokenizer(
         full_text,
         truncation=True,
         max_length=max_seq_length,
         padding=False,
-        add_special_tokens=True,
+        add_special_tokens=not templated,
     )
     prompt = tokenizer(
         prompt_text,
         truncation=True,
         max_length=max_seq_length,
         padding=False,
-        add_special_tokens=True,
+        add_special_tokens=not templated,
     )
 
     input_ids = list(full["input_ids"])
@@ -292,7 +304,12 @@ def tokenize_messages_record(record: Dict[str, Any], tokenizer: Any, data_cfg: D
 
     if train_on_inputs:
         full_text = render_chat(tokenizer, messages, add_generation_prompt=False)
-        encoded = tokenizer(full_text, truncation=True, max_length=max_seq_length, padding=False, add_special_tokens=True)
+        templated = uses_chat_template(tokenizer)
+        if not templated and getattr(tokenizer, "eos_token", None):
+            full_text = f"{full_text}{tokenizer.eos_token}"
+        encoded = tokenizer(
+            full_text, truncation=True, max_length=max_seq_length, padding=False, add_special_tokens=not templated
+        )
         ids = list(encoded["input_ids"])
         if not ids:
             return None
@@ -467,7 +484,7 @@ def load_model(cfg: Dict[str, Any], compute_dtype: torch.dtype) -> torch.nn.Modu
         kwargs["quantization_config"] = quant_config
         kwargs["device_map"] = {"": 0}
     else:
-        kwargs["torch_dtype"] = compute_dtype
+        kwargs["dtype"] = compute_dtype
         kwargs["device_map"] = "auto"
 
     attn_impl = model_cfg.get("attn_implementation")
@@ -548,7 +565,22 @@ def make_training_args(cfg: Dict[str, Any], has_eval: bool, compute_dtype: torch
     if "gradient_checkpointing_kwargs" in params:
         kwargs["gradient_checkpointing_kwargs"] = {"use_reentrant": False}
 
-    # Elimina argumentos no soportados por versiones futuras/anteriores.
+    # transformers 5 sustituyó `group_by_length` por `train_sampling_strategy`;
+    # sin esta traducción el filtro de abajo lo descartaba en silencio y el
+    # agrupado por longitud (que ahorra padding y VRAM) quedaba desactivado.
+    if "group_by_length" not in params and "train_sampling_strategy" in params:
+        if kwargs.pop("group_by_length", False):
+            kwargs["train_sampling_strategy"] = "group_by_length"
+    # `warmup_ratio` está obsoleto en la 5.x: `warmup_steps` acepta un float
+    # < 1 como proporción. Si desaparece, se traduce en vez de perder el warmup.
+    if "warmup_ratio" not in params and "warmup_steps" in params and "warmup_ratio" in kwargs:
+        kwargs["warmup_steps"] = kwargs.pop("warmup_ratio")
+
+    # Elimina argumentos no soportados por versiones futuras/anteriores, pero
+    # avisa: un ajuste del YAML que no llega al Trainer no debe pasar inadvertido.
+    dropped = sorted(k for k in kwargs if k not in params)
+    if dropped:
+        print(f"Aviso: TrainingArguments de esta versión de transformers no admite {dropped}; se ignoran.")
     kwargs = {k: v for k, v in kwargs.items() if k in params}
     return TrainingArguments(**kwargs)
 

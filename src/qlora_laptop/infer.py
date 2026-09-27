@@ -47,7 +47,9 @@ def render_prompt(tokenizer: Any, system: Optional[str], prompt: str) -> str:
 
 def infer_once(model: Any, tokenizer: Any, prompt: str, args: argparse.Namespace) -> str:
     text = render_prompt(tokenizer, args.system, prompt)
-    encoded = tokenizer(text, return_tensors="pt")
+    # La plantilla de chat ya incluye el BOS; añadir otro no es lo que vio el
+    # modelo en el entrenamiento.
+    encoded = tokenizer(text, return_tensors="pt", add_special_tokens=not getattr(tokenizer, "chat_template", None))
     encoded = {k: v.to(model.device) for k, v in encoded.items()}
     do_sample = args.temperature > 0
     gen_kwargs = {
