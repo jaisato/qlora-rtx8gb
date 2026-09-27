@@ -28,8 +28,6 @@ jobs:
           pip install -r requirements.txt -r requirements-test.txt
           pip install ruff pytest
       - name: Lint (ruff)
-        # Informational on the first runs; remove continue-on-error once the baseline is clean.
-        continue-on-error: true
         run: ruff check .
       - name: Byte-compile
         run: python -m compileall -q .

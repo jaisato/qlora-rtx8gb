@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-from typing import Any
 
 import torch
 from peft import PeftConfig, PeftModel
@@ -34,7 +33,7 @@ def main() -> None:
     print("Cargando base en CPU FP16. Con 64 GB RAM debería caber para 7B/8B.")
     base = AutoModelForCausalLM.from_pretrained(
         base_model,
-        torch_dtype=torch.float16,
+        dtype=torch.float16,
         device_map="cpu",
         trust_remote_code=args.trust_remote_code,
         low_cpu_mem_usage=True,
