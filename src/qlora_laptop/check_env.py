@@ -32,7 +32,7 @@ def main() -> None:
             print(f"BF16 soportado: {torch.cuda.is_bf16_supported()}")
             x = torch.ones((1,), device="cuda")
             print(f"Prueba tensor CUDA: OK ({x.item():.0f})")
-    except Exception as exc:  # pragma: no cover
+    except Exception as exc:  # noqa: BLE001  # pragma: no cover  (diagnóstico: cualquier fallo se informa)
         print(f"Error comprobando torch/CUDA: {exc}")
 
     print("\n=== bitsandbytes ===")
@@ -40,7 +40,7 @@ def main() -> None:
         import bitsandbytes as bnb
 
         print(f"bitsandbytes import: OK ({getattr(bnb, '__version__', 'versión desconocida')})")
-    except Exception as exc:  # pragma: no cover
+    except Exception as exc:  # noqa: BLE001  # pragma: no cover  (diagnóstico: cualquier fallo se informa)
         print(f"bitsandbytes import: ERROR: {exc}")
 
 

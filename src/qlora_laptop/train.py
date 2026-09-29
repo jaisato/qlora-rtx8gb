@@ -1,15 +1,14 @@
 from __future__ import annotations
 
-from qlora_laptop.data import clean_messages
-
 import argparse
 import copy
 import inspect
-import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any
+
+from qlora_laptop.data import clean_messages
 
 # Reduce fragmentación y ruido en portátiles con 8 GB VRAM.
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
@@ -28,7 +27,7 @@ from transformers import (
     set_seed,
 )
 
-DEFAULT_CONFIG: Dict[str, Any] = {
+DEFAULT_CONFIG: dict[str, Any] = {
     "model": {
         "model_id": "meta-llama/Llama-3.2-3B-Instruct",
         "trust_remote_code": False,
@@ -91,7 +90,7 @@ COMMON_FALLBACK_TARGETS = [
 ]
 
 
-def deep_update(base: Dict[str, Any], update: Dict[str, Any]) -> Dict[str, Any]:
+def deep_update(base: dict[str, Any], update: dict[str, Any]) -> dict[str, Any]:
     for key, value in update.items():
         if isinstance(value, dict) and isinstance(base.get(key), dict):
             deep_update(base[key], value)
@@ -100,7 +99,7 @@ def deep_update(base: Dict[str, Any], update: Dict[str, Any]) -> Dict[str, Any]:
     return base
 
 
-def load_config(path: str) -> Dict[str, Any]:
+def load_config(path: str) -> dict[str, Any]:
     cfg = copy.deepcopy(DEFAULT_CONFIG)
     with open(path, "r", encoding="utf-8") as f:
         loaded = yaml.safe_load(f) or {}
@@ -108,7 +107,7 @@ def load_config(path: str) -> Dict[str, Any]:
     return cfg
 
 
-def apply_cli_overrides(cfg: Dict[str, Any], args: argparse.Namespace) -> Dict[str, Any]:
+def apply_cli_overrides(cfg: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     mapping = {
         "model_id": ("model", "model_id"),
         "train_file": ("data", "train_file"),
@@ -166,7 +165,7 @@ def choose_compute_dtype(name: str) -> torch.dtype:
     return torch.float16
 
 
-def dtype_to_flags(dtype: torch.dtype) -> Dict[str, bool]:
+def dtype_to_flags(dtype: torch.dtype) -> dict[str, bool]:
     return {
         "bf16": bool(torch.cuda.is_available() and dtype is torch.bfloat16),
         "fp16": bool(torch.cuda.is_available() and dtype is torch.float16),
@@ -189,7 +188,7 @@ def print_hardware_banner() -> None:
     print("==========================\n")
 
 
-def render_chat(tokenizer: Any, messages: List[Dict[str, str]], add_generation_prompt: bool) -> str:
+def render_chat(tokenizer: Any, messages: list[dict[str, str]], add_generation_prompt: bool) -> str:
     if getattr(tokenizer, "chat_template", None):
         return tokenizer.apply_chat_template(
             messages,
@@ -198,7 +197,7 @@ def render_chat(tokenizer: Any, messages: List[Dict[str, str]], add_generation_p
         )
 
     # Fallback simple para modelos base sin chat_template.
-    parts: List[str] = []
+    parts: list[str] = []
     for msg in messages:
         role = (msg.get("role") or "user").lower()
         content = (msg.get("content") or "").strip()
@@ -215,6 +214,46 @@ def render_chat(tokenizer: Any, messages: List[Dict[str, str]], add_generation_p
     return "\n".join(parts)
 
 
+def uses_chat_template(tokenizer: Any) -> bool:
+    return bool(getattr(tokenizer, "chat_template", None))
+
+
+
+
+def encode_text(
+    tokenizer: Any,
+    text: str,
+    max_seq_length: int,
+    templated: bool,
+    ensure_eos: bool,
+) -> dict[str, list[int]]:
+    """Tokeniza `text`; sin plantilla y con `ensure_eos`, garantiza un solo EOS final.
+
+    Algunos tokenizadores (p. ej. Llama con `add_eos_token=True`) ya añaden el
+    EOS al tokenizar; concatenar `eos_token` al texto producía entonces un EOS
+    doble. Aquí solo se añade el id de EOS si la secuencia no termina ya en él.
+    """
+    encoded = tokenizer(
+        text,
+        truncation=True,
+        max_length=max_seq_length,
+        padding=False,
+        add_special_tokens=not templated,
+    )
+    input_ids = list(encoded["input_ids"])
+    attention_mask = list(encoded["attention_mask"])
+    eos_id = getattr(tokenizer, "eos_token_id", None)
+    if (
+        ensure_eos
+        and not templated
+        and eos_id is not None
+        and input_ids
+        and input_ids[-1] != eos_id
+        and len(input_ids) < max_seq_length
+    ):
+        input_ids.append(eos_id)
+        attention_mask.append(1)
+    return {"input_ids": input_ids, "attention_mask": attention_mask}
 
 
 def tokenize_text_pair(
@@ -223,27 +262,28 @@ def tokenize_text_pair(
     full_text: str,
     max_seq_length: int,
     train_on_inputs: bool,
-) -> Optional[Dict[str, List[int]]]:
-    full = tokenizer(
-        full_text,
-        truncation=True,
-        max_length=max_seq_length,
-        padding=False,
-        add_special_tokens=True,
-    )
-    prompt = tokenizer(
-        prompt_text,
-        truncation=True,
-        max_length=max_seq_length,
-        padding=False,
-        add_special_tokens=True,
-    )
+) -> dict[str, list[int]] | None:
+    # Las plantillas de chat ya escriben sus tokens especiales (Llama 3 empieza
+    # por `{{ bos_token }}`); con add_special_tokens=True el tokenizador añadía
+    # otro BOS delante y cada ejemplo se entrenaba con un BOS duplicado que el
+    # modelo nunca ve al generar. Sin plantilla, el texto plano no lleva ni BOS
+    # ni EOS: se deja que el tokenizador ponga el BOS (y el EOS si está
+    # configurado con add_eos_token) y se garantiza un único EOS al final.
+    templated = uses_chat_template(tokenizer)
+    full = encode_text(tokenizer, full_text, max_seq_length, templated, ensure_eos=True)
+    prompt = encode_text(tokenizer, prompt_text, max_seq_length, templated, ensure_eos=False)
 
     input_ids = list(full["input_ids"])
     attention_mask = list(full["attention_mask"])
     labels = input_ids.copy()
     if not train_on_inputs:
-        prefix_len = min(len(prompt["input_ids"]), len(labels))
+        prompt_ids = list(prompt["input_ids"])
+        # Si el tokenizador añade EOS por su cuenta, el prompt suelto también
+        # termina en EOS, que no forma parte del prefijo real del ejemplo completo.
+        eos_id = getattr(tokenizer, "eos_token_id", None)
+        if not templated and eos_id is not None and prompt_ids and prompt_ids[-1] == eos_id:
+            prompt_ids = prompt_ids[:-1]
+        prefix_len = min(len(prompt_ids), len(labels))
         labels[:prefix_len] = [-100] * prefix_len
 
     if not input_ids or all(x == -100 for x in labels):
@@ -251,7 +291,7 @@ def tokenize_text_pair(
     return {"input_ids": input_ids, "attention_mask": attention_mask, "labels": labels}
 
 
-def tokenize_prompt_response(record: Dict[str, Any], tokenizer: Any, data_cfg: Dict[str, Any]) -> Optional[Dict[str, List[int]]]:
+def tokenize_prompt_response(record: dict[str, Any], tokenizer: Any, data_cfg: dict[str, Any]) -> dict[str, list[int]] | None:
     prompt = record.get("prompt") or record.get("instruction") or record.get("question")
     response = record.get("response") or record.get("output") or record.get("answer") or record.get("completion")
     if prompt is None or response is None:
@@ -265,7 +305,7 @@ def tokenize_prompt_response(record: Dict[str, Any], tokenizer: Any, data_cfg: D
         return None
 
     system = record.get("system") or data_cfg.get("default_system_prompt")
-    prompt_messages: List[Dict[str, str]] = []
+    prompt_messages: list[dict[str, str]] = []
     if system:
         prompt_messages.append({"role": "system", "content": str(system).strip()})
     prompt_messages.append({"role": "user", "content": prompt})
@@ -282,7 +322,7 @@ def tokenize_prompt_response(record: Dict[str, Any], tokenizer: Any, data_cfg: D
     )
 
 
-def tokenize_messages_record(record: Dict[str, Any], tokenizer: Any, data_cfg: Dict[str, Any]) -> Optional[Dict[str, List[int]]]:
+def tokenize_messages_record(record: dict[str, Any], tokenizer: Any, data_cfg: dict[str, Any]) -> dict[str, list[int]] | None:
     messages = clean_messages(record.get("messages") or [])
     if not messages:
         return None
@@ -292,7 +332,8 @@ def tokenize_messages_record(record: Dict[str, Any], tokenizer: Any, data_cfg: D
 
     if train_on_inputs:
         full_text = render_chat(tokenizer, messages, add_generation_prompt=False)
-        encoded = tokenizer(full_text, truncation=True, max_length=max_seq_length, padding=False, add_special_tokens=True)
+        templated = uses_chat_template(tokenizer)
+        encoded = encode_text(tokenizer, full_text, max_seq_length, templated, ensure_eos=True)
         ids = list(encoded["input_ids"])
         if not ids:
             return None
@@ -313,7 +354,7 @@ def tokenize_messages_record(record: Dict[str, Any], tokenizer: Any, data_cfg: D
     return tokenize_text_pair(tokenizer, prompt_text, full_text, max_seq_length, train_on_inputs=False)
 
 
-def tokenize_record(record: Dict[str, Any], tokenizer: Any, data_cfg: Dict[str, Any]) -> Optional[Dict[str, List[int]]]:
+def tokenize_record(record: dict[str, Any], tokenizer: Any, data_cfg: dict[str, Any]) -> dict[str, list[int]] | None:
     if record.get("messages") is not None:
         encoded = tokenize_messages_record(record, tokenizer, data_cfg)
         if encoded is not None:
@@ -321,7 +362,7 @@ def tokenize_record(record: Dict[str, Any], tokenizer: Any, data_cfg: Dict[str, 
     return tokenize_prompt_response(record, tokenizer, data_cfg)
 
 
-def prepare_datasets(tokenizer: Any, cfg: Dict[str, Any]) -> DatasetDict:
+def prepare_datasets(tokenizer: Any, cfg: dict[str, Any]) -> DatasetDict:
     data_cfg = cfg["data"]
     train_file = Path(data_cfg["train_file"])
     eval_file = Path(data_cfg["eval_file"]) if data_cfg.get("eval_file") else None
@@ -330,7 +371,7 @@ def prepare_datasets(tokenizer: Any, cfg: Dict[str, Any]) -> DatasetDict:
     if eval_file and not eval_file.exists():
         raise FileNotFoundError(f"No existe eval_file: {eval_file}")
 
-    data_files: Dict[str, str] = {"train": str(train_file)}
+    data_files: dict[str, str] = {"train": str(train_file)}
     if eval_file:
         data_files["validation"] = str(eval_file)
     raw = load_dataset("json", data_files=data_files)
@@ -348,7 +389,7 @@ def prepare_datasets(tokenizer: Any, cfg: Dict[str, Any]) -> DatasetDict:
         print("Windows nativo detectado: preprocessing_num_proc se reduce a 1 para evitar errores de spawn.")
         num_proc = 1
 
-    def batch_tokenize(batch: Dict[str, List[Any]]) -> Dict[str, List[List[int]]]:
+    def batch_tokenize(batch: dict[str, list[Any]]) -> dict[str, list[list[int]]]:
         out = {"input_ids": [], "attention_mask": [], "labels": []}
         keys = list(batch.keys())
         batch_size = len(batch[keys[0]]) if keys else 0
@@ -386,7 +427,7 @@ class CausalLMCollator:
     pad_to_multiple_of: int = 8
     label_pad_token_id: int = -100
 
-    def __call__(self, features: List[Dict[str, List[int]]]) -> Dict[str, torch.Tensor]:
+    def __call__(self, features: list[dict[str, list[int]]]) -> dict[str, torch.Tensor]:
         labels = [feature["labels"] for feature in features]
         model_inputs = [
             {"input_ids": feature["input_ids"], "attention_mask": feature["attention_mask"]}
@@ -399,7 +440,7 @@ class CausalLMCollator:
             return_tensors="pt",
         )
         max_len = batch["input_ids"].shape[1]
-        padded_labels: List[List[int]] = []
+        padded_labels: list[list[int]] = []
         for label in labels:
             pad_len = max_len - len(label)
             if self.tokenizer.padding_side == "left":
@@ -411,7 +452,7 @@ class CausalLMCollator:
         return batch
 
 
-def resolve_lora_targets(model: torch.nn.Module, spec: Any) -> List[str]:
+def resolve_lora_targets(model: torch.nn.Module, spec: Any) -> list[str]:
     if isinstance(spec, list):
         return [str(x) for x in spec]
     spec = str(spec or "auto_slim")
@@ -435,7 +476,7 @@ def resolve_lora_targets(model: torch.nn.Module, spec: Any) -> List[str]:
     )
 
 
-def load_tokenizer(cfg: Dict[str, Any]) -> Any:
+def load_tokenizer(cfg: dict[str, Any]) -> Any:
     model_cfg = cfg["model"]
     tokenizer = AutoTokenizer.from_pretrained(
         model_cfg["model_id"],
@@ -448,7 +489,7 @@ def load_tokenizer(cfg: Dict[str, Any]) -> Any:
     return tokenizer
 
 
-def load_model(cfg: Dict[str, Any], compute_dtype: torch.dtype) -> torch.nn.Module:
+def load_model(cfg: dict[str, Any], compute_dtype: torch.dtype) -> torch.nn.Module:
     model_cfg = cfg["model"]
     quant_config = None
     if bool(model_cfg.get("use_4bit", True)):
@@ -459,7 +500,7 @@ def load_model(cfg: Dict[str, Any], compute_dtype: torch.dtype) -> torch.nn.Modu
             bnb_4bit_use_double_quant=bool(model_cfg.get("bnb_4bit_use_double_quant", True)),
         )
 
-    kwargs: Dict[str, Any] = {
+    kwargs: dict[str, Any] = {
         "trust_remote_code": bool(model_cfg.get("trust_remote_code", False)),
         "low_cpu_mem_usage": True,
     }
@@ -467,7 +508,7 @@ def load_model(cfg: Dict[str, Any], compute_dtype: torch.dtype) -> torch.nn.Modu
         kwargs["quantization_config"] = quant_config
         kwargs["device_map"] = {"": 0}
     else:
-        kwargs["torch_dtype"] = compute_dtype
+        kwargs["dtype"] = compute_dtype
         kwargs["device_map"] = "auto"
 
     attn_impl = model_cfg.get("attn_implementation")
@@ -481,7 +522,7 @@ def load_model(cfg: Dict[str, Any], compute_dtype: torch.dtype) -> torch.nn.Modu
 
     grad_ckpt = bool(model_cfg.get("gradient_checkpointing", True))
     prep_sig = inspect.signature(prepare_model_for_kbit_training).parameters
-    prep_kwargs: Dict[str, Any] = {"use_gradient_checkpointing": grad_ckpt}
+    prep_kwargs: dict[str, Any] = {"use_gradient_checkpointing": grad_ckpt}
     if "gradient_checkpointing_kwargs" in prep_sig:
         prep_kwargs["gradient_checkpointing_kwargs"] = {"use_reentrant": False}
     if quant_config is not None:
@@ -504,14 +545,14 @@ def load_model(cfg: Dict[str, Any], compute_dtype: torch.dtype) -> torch.nn.Modu
     return model
 
 
-def make_training_args(cfg: Dict[str, Any], has_eval: bool, compute_dtype: torch.dtype) -> TrainingArguments:
+def make_training_args(cfg: dict[str, Any], has_eval: bool, compute_dtype: torch.dtype) -> TrainingArguments:
     train_cfg = cfg["training"]
     flags = dtype_to_flags(compute_dtype)
     report_to = train_cfg.get("report_to", "none")
     if report_to in {None, "", "none", "None", "NONE"}:
         report_to = []
 
-    kwargs: Dict[str, Any] = {
+    kwargs: dict[str, Any] = {
         "output_dir": str(train_cfg["output_dir"]),
         "per_device_train_batch_size": int(train_cfg.get("micro_batch_size", 1)),
         "per_device_eval_batch_size": 1,
@@ -548,12 +589,30 @@ def make_training_args(cfg: Dict[str, Any], has_eval: bool, compute_dtype: torch
     if "gradient_checkpointing_kwargs" in params:
         kwargs["gradient_checkpointing_kwargs"] = {"use_reentrant": False}
 
-    # Elimina argumentos no soportados por versiones futuras/anteriores.
+    # transformers 5 sustituyó `group_by_length` por `train_sampling_strategy`;
+    # sin esta traducción el filtro de abajo lo descartaba en silencio y el
+    # agrupado por longitud (que ahorra padding y VRAM) quedaba desactivado.
+    if (
+        "group_by_length" not in params
+        and "train_sampling_strategy" in params
+        and kwargs.pop("group_by_length", False)
+    ):
+        kwargs["train_sampling_strategy"] = "group_by_length"
+    # `warmup_ratio` está obsoleto en la 5.x: `warmup_steps` acepta un float
+    # < 1 como proporción. Si desaparece, se traduce en vez de perder el warmup.
+    if "warmup_ratio" not in params and "warmup_steps" in params and "warmup_ratio" in kwargs:
+        kwargs["warmup_steps"] = kwargs.pop("warmup_ratio")
+
+    # Elimina argumentos no soportados por versiones futuras/anteriores, pero
+    # avisa: un ajuste del YAML que no llega al Trainer no debe pasar inadvertido.
+    dropped = sorted(k for k in kwargs if k not in params)
+    if dropped:
+        print(f"Aviso: TrainingArguments de esta versión de transformers no admite {dropped}; se ignoran.")
     kwargs = {k: v for k, v in kwargs.items() if k in params}
     return TrainingArguments(**kwargs)
 
 
-def save_effective_config(cfg: Dict[str, Any], output_dir: str) -> None:
+def save_effective_config(cfg: dict[str, Any], output_dir: str) -> None:
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
     with open(out / "effective_config.yaml", "w", encoding="utf-8") as f:
@@ -589,7 +648,7 @@ def main() -> None:
     collator = CausalLMCollator(tokenizer=tokenizer)
     training_args = make_training_args(cfg, has_eval=eval_dataset is not None, compute_dtype=compute_dtype)
 
-    trainer_kwargs: Dict[str, Any] = {
+    trainer_kwargs: dict[str, Any] = {
         "model": model,
         "args": training_args,
         "train_dataset": train_dataset,
