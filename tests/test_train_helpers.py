@@ -144,8 +144,20 @@ def test_group_by_length_is_translated_for_transformers_5(train: Any, monkeypatc
     fields = ["output_dir", "train_sampling_strategy", "warmup_steps", "eval_strategy"]
     monkeypatch.setattr(train, "TrainingArguments", _fake_training_arguments(fields))
     monkeypatch.setattr(train, "dtype_to_flags", lambda _dtype: {"bf16": False, "fp16": False})
+    monkeypatch.setattr(train, "tf32_supported", lambda: False)
     cfg = {"training": {"output_dir": "out", "group_by_length": True, "warmup_ratio": 0.05}, "model": {}}
     args = train.make_training_args(cfg, has_eval=False, compute_dtype=None)
     assert args.kwargs["train_sampling_strategy"] == "group_by_length"
     assert args.kwargs["warmup_steps"] == 0.05
     assert "group_by_length" not in args.kwargs
+
+
+def test_tf32_is_only_requested_on_gpus_that_support_it(train: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    fields = ["output_dir", "tf32", "eval_strategy"]
+    monkeypatch.setattr(train, "TrainingArguments", _fake_training_arguments(fields))
+    monkeypatch.setattr(train, "dtype_to_flags", lambda _dtype: {"bf16": False, "fp16": True})
+    cfg = {"training": {"output_dir": "out"}, "model": {}}
+    for supported in (False, True):
+        monkeypatch.setattr(train, "tf32_supported", lambda supported=supported: supported)
+        args = train.make_training_args(cfg, has_eval=False, compute_dtype=None)
+        assert args.kwargs["tf32"] is supported

@@ -172,6 +172,15 @@ def dtype_to_flags(dtype: torch.dtype) -> dict[str, bool]:
     }
 
 
+def tf32_supported() -> bool:
+    """TF32 solo existe desde Ampere (capacidad de cómputo 8.x).
+
+    Hay portátiles de 8 GB anteriores (RTX 2070/2080 Turing, 7.5) y con ellos
+    `TrainingArguments(tf32=True)` lanza ValueError antes de entrenar nada.
+    """
+    return bool(torch.cuda.is_available() and torch.cuda.get_device_capability(0)[0] >= 8)
+
+
 def print_hardware_banner() -> None:
     print("\n=== Hardware detectado ===")
     if not torch.cuda.is_available():
@@ -573,7 +582,7 @@ def make_training_args(cfg: dict[str, Any], has_eval: bool, compute_dtype: torch
         "seed": int(train_cfg.get("seed", 42)),
         "bf16": flags["bf16"],
         "fp16": flags["fp16"],
-        "tf32": True,
+        "tf32": tf32_supported(),
         "gradient_checkpointing": bool(cfg["model"].get("gradient_checkpointing", True)),
         "remove_unused_columns": False,
         "save_safetensors": True,
@@ -630,8 +639,9 @@ def main() -> None:
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA no está disponible. Instala PyTorch con CUDA y revisa el driver NVIDIA.")
 
-    torch.backends.cuda.matmul.allow_tf32 = True
-    torch.backends.cudnn.allow_tf32 = True
+    if tf32_supported():
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
     set_seed(int(cfg["training"].get("seed", 42)))
 
     compute_dtype = choose_compute_dtype(str(cfg["model"].get("torch_dtype", "auto")))
