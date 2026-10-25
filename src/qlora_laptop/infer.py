@@ -13,6 +13,8 @@ import torch
 from peft import PeftConfig, PeftModel
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
+from qlora_laptop.data import render_chat
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Inferencia con modelo base 4-bit + adaptador LoRA")
@@ -36,13 +38,15 @@ def choose_dtype() -> torch.dtype:
 
 
 def render_prompt(tokenizer: Any, system: str | None, prompt: str) -> str:
+    # El mismo render que en el entrenamiento (qlora_laptop.data.render_chat).
+    # La versión propia que había aquí escribía un bloque <<SYS>> vacío cuando
+    # se pasaba --system "" en modelos sin chat_template, un prefijo que el
+    # entrenamiento nunca produce.
     messages: list[dict[str, str]] = []
     if system:
         messages.append({"role": "system", "content": system})
     messages.append({"role": "user", "content": prompt})
-    if getattr(tokenizer, "chat_template", None):
-        return tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-    return f"<<SYS>>\n{system or ''}\n<</SYS>>\n\n### Usuario:\n{prompt}\n\n### Asistente:\n"
+    return render_chat(tokenizer, messages, add_generation_prompt=True)
 
 
 def infer_once(model: Any, tokenizer: Any, prompt: str, args: argparse.Namespace) -> str:
