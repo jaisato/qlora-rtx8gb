@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from qlora_laptop.data import clean_messages
+from qlora_laptop.data import clean_messages, render_chat
 
 # Reduce fragmentación y ruido en portátiles con 8 GB VRAM.
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
@@ -195,32 +195,6 @@ def print_hardware_banner() -> None:
     if total_gb < 7.5:
         print("Aviso: se detectan menos de 7.5 GB útiles; reduce max_seq_length a 512 si aparece OOM.")
     print("==========================\n")
-
-
-def render_chat(tokenizer: Any, messages: list[dict[str, str]], add_generation_prompt: bool) -> str:
-    if getattr(tokenizer, "chat_template", None):
-        return tokenizer.apply_chat_template(
-            messages,
-            tokenize=False,
-            add_generation_prompt=add_generation_prompt,
-        )
-
-    # Fallback simple para modelos base sin chat_template.
-    parts: list[str] = []
-    for msg in messages:
-        role = (msg.get("role") or "user").lower()
-        content = (msg.get("content") or "").strip()
-        if not content:
-            continue
-        if role == "system":
-            parts.append(f"<<SYS>>\n{content}\n<</SYS>>\n")
-        elif role == "assistant":
-            parts.append(f"### Asistente:\n{content}\n")
-        else:
-            parts.append(f"### Usuario:\n{content}\n")
-    if add_generation_prompt:
-        parts.append("### Asistente:\n")
-    return "\n".join(parts)
 
 
 def uses_chat_template(tokenizer: Any) -> bool:
