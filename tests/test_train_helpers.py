@@ -129,6 +129,63 @@ def test_messages_with_train_on_inputs_keep_single_bos(train: Any) -> None:
     assert out["input_ids"].count(1) == 1
 
 
+def test_messages_get_the_default_system_prompt_like_prompt_records(train: Any) -> None:
+    tok = FakeTokenizer(chat_template="x")
+    cfg = {**DATA_CFG, "default_system_prompt": "Sé breve."}
+    convo = {"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]}
+    as_messages = train.tokenize_messages_record(convo, tok, cfg)
+    as_prompt = train.tokenize_prompt_response({"prompt": "a", "response": "b"}, tok, cfg)
+    assert as_messages == as_prompt
+    assert "<system>Sé breve." in "".join(chr(i) for i in as_messages["input_ids"])
+
+
+def test_messages_keep_their_own_system_prompt(train: Any) -> None:
+    tok = FakeTokenizer(chat_template="x")
+    cfg = {**DATA_CFG, "default_system_prompt": "Sé breve."}
+    convo = {"messages": [
+        {"role": "system", "content": "Propio."},
+        {"role": "user", "content": "a"},
+        {"role": "assistant", "content": "b"},
+    ]}
+    text = "".join(chr(i) for i in train.tokenize_messages_record(convo, tok, cfg)["input_ids"])
+    assert "Propio." in text and "Sé breve." not in text
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, None),
+        ("", None),
+        ("latest", True),
+        ("TRUE", True),
+        ("out/checkpoint-100", "out/checkpoint-100"),
+        # Antes se tomaban como una carpeta llamada "false": Trainer fallaba al buscarla.
+        ("false", None),
+        ("0", None),
+        ("no", None),
+        ("none", None),
+        ("off", None),
+    ],
+)
+def test_resume_from_checkpoint_accepts_latest(train: Any, value: Any, expected: Any) -> None:
+    assert train.resolve_resume(value) == expected
+
+
+def test_check_resume_target_fails_fast_without_checkpoints(train: Any, tmp_path: Any) -> None:
+    with pytest.raises(SystemExit, match="checkpoint-N"):
+        train.check_resume_target(True, str(tmp_path))
+    with pytest.raises(SystemExit, match="checkpoint-N"):
+        train.check_resume_target(True, str(tmp_path / "no-existe"))
+    for name in ("checkpoint-9", "checkpoint-100", "checkpoint-abc", "adapter"):
+        (tmp_path / name).mkdir()
+    assert train.latest_checkpoint(str(tmp_path)) == tmp_path / "checkpoint-100"
+    train.check_resume_target(True, str(tmp_path))
+    train.check_resume_target(None, str(tmp_path / "no-existe"))
+    train.check_resume_target(str(tmp_path / "checkpoint-9"), str(tmp_path))
+    with pytest.raises(SystemExit, match="no existe"):
+        train.check_resume_target(str(tmp_path / "checkpoint-7"), str(tmp_path))
+
+
 def _fake_training_arguments(field_names: list[str]) -> type:
     params = [inspect.Parameter(n, inspect.Parameter.KEYWORD_ONLY, default=None) for n in field_names]
 

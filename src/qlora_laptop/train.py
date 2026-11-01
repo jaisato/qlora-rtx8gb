@@ -4,6 +4,7 @@ import argparse
 import copy
 import inspect
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -132,6 +133,50 @@ def apply_cli_overrides(cfg: dict[str, Any], args: argparse.Namespace) -> dict[s
     return cfg
 
 
+def resolve_resume(value: str | None) -> str | bool | None:
+    """`--resume_from_checkpoint`: una ruta, `true`/`latest` para el último checkpoint o `false`/`no` para no reanudar.
+
+    `Trainer.train` busca el último checkpoint de `output_dir` sólo con `True`;
+    la cadena "true" la trataba como una carpeta llamada así y fallaba (y
+    "false" también: una carpeta llamada así).
+    """
+    if value is None or not value.strip():
+        return None
+    lowered = value.strip().lower()
+    if lowered in {"true", "latest", "last", "1", "yes"}:
+        return True
+    if lowered in {"false", "0", "no", "none", "off"}:
+        return None
+    return value
+
+
+def latest_checkpoint(output_dir: str) -> Path | None:
+    """Último `checkpoint-N` de `output_dir` (el mismo que elige `Trainer.train` con `True`), o None."""
+    out = Path(output_dir)
+    if not out.is_dir():
+        return None
+    found = [p for p in out.iterdir() if p.is_dir() and re.fullmatch(r"checkpoint-[0-9]+", p.name)]
+    if not found:
+        return None
+    return max(found, key=lambda p: int(p.name.split("-", 1)[1]))
+
+
+def check_resume_target(resume: str | bool | None, output_dir: str) -> None:
+    """Falla pronto, antes de cargar tokenizer, datos y modelo, si no hay desde dónde reanudar.
+
+    Con `True` y sin ningún `checkpoint-N` en `output_dir`, `Trainer.train` lanzaba
+    ValueError tras varios minutos de carga (FileNotFoundError si el directorio
+    no existía); con una ruta inexistente, lo mismo.
+    """
+    if resume is True:
+        latest = latest_checkpoint(output_dir)
+        if latest is None:
+            raise SystemExit(f"--resume_from_checkpoint latest: no hay ningún checkpoint-N en {output_dir}")
+        print(f"Reanudando desde {latest}")
+    elif isinstance(resume, str) and not Path(resume).is_dir():
+        raise SystemExit(f"--resume_from_checkpoint: no existe la carpeta {resume}")
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="QLoRA SFT para una GPU NVIDIA laptop de 8 GB VRAM")
     parser.add_argument("--config", default="configs/rtx8gb_llama3_2_3b.yaml", help="Ruta YAML de configuración")
@@ -146,7 +191,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--learning_rate", type=float, default=None)
     parser.add_argument("--lora_r", type=int, default=None)
     parser.add_argument("--seed", type=int, default=None)
-    parser.add_argument("--resume_from_checkpoint", default=None)
+    parser.add_argument(
+        "--resume_from_checkpoint",
+        default=None,
+        help="Carpeta checkpoint-N, 'latest' para reanudar desde el último de output_dir o 'false' para no reanudar",
+    )
     parser.add_argument("--trust_remote_code", action="store_true")
     parser.add_argument("--train_on_inputs", action="store_true")
     return parser.parse_args()
@@ -309,6 +358,12 @@ def tokenize_messages_record(record: dict[str, Any], tokenizer: Any, data_cfg: d
     messages = clean_messages(record.get("messages") or [])
     if not messages:
         return None
+    # El mismo system por defecto que los registros prompt/response: infer.py
+    # siempre manda uno (--system), así que entrenar estas conversaciones sin
+    # él era otro prompt distinto del que el adaptador recibe al generar.
+    system = record.get("system") or data_cfg.get("default_system_prompt")
+    if system and messages[0]["role"] != "system" and str(system).strip():
+        messages = [{"role": "system", "content": str(system).strip()}, *messages]
 
     train_on_inputs = bool(data_cfg.get("train_on_inputs", False))
     max_seq_length = int(data_cfg["max_seq_length"])
@@ -559,7 +614,6 @@ def make_training_args(cfg: dict[str, Any], has_eval: bool, compute_dtype: torch
         "tf32": tf32_supported(),
         "gradient_checkpointing": bool(cfg["model"].get("gradient_checkpointing", True)),
         "remove_unused_columns": False,
-        "save_safetensors": True,
         "logging_strategy": "steps",
         "save_strategy": "steps",
         "max_grad_norm": 0.3,
@@ -608,6 +662,8 @@ def main() -> None:
     output_dir = str(cfg["training"]["output_dir"])
     Path(output_dir).mkdir(parents=True, exist_ok=True)
     save_effective_config(cfg, output_dir)
+    resume = resolve_resume(args.resume_from_checkpoint)
+    check_resume_target(resume, output_dir)
 
     print_hardware_banner()
     if not torch.cuda.is_available():
@@ -646,7 +702,7 @@ def main() -> None:
         trainer_kwargs["tokenizer"] = tokenizer
 
     trainer = Trainer(**trainer_kwargs)
-    trainer.train(resume_from_checkpoint=args.resume_from_checkpoint)
+    trainer.train(resume_from_checkpoint=resume)
 
     # Guarda adaptador PEFT y tokenizer. Es lo que debes versionar/compartir.
     adapter_dir = Path(output_dir) / "adapter"

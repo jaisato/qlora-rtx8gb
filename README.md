@@ -57,6 +57,14 @@ También acepta `instruction`/`input`/`output`, `question`/`answer` y `completio
 
 Por defecto se entrena solo la última respuesta del `assistant`; el prompt queda enmascarado con `-100`.
 
+En los dos esquemas, si el registro no trae `system`, se usa `data.default_system_prompt`
+(el mismo texto que `inference.py` envía por defecto con `--system`), para que el prompt de
+entrenamiento y el de inferencia coincidan. Pon `default_system_prompt: null` si no quieres ninguno.
+
+Para reanudar un entrenamiento cortado: `--resume_from_checkpoint latest` (último `checkpoint-N`
+de `output_dir`; si no hay ninguno, el script se detiene con un aviso antes de cargar el modelo) o la
+ruta de un checkpoint concreto. `false`/`no` equivale a no pasar la opción.
+
 ## 4. Prueba rápida
 
 ```bash

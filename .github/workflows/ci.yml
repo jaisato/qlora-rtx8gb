@@ -22,7 +22,9 @@ jobs:
       # usan los helpers puros de qlora_laptop). pytest viene de requirements-test.txt.
       # ruff va fijado, como antes: el lint es bloqueante y una versión nueva con
       # reglas nuevas no debe romper el CI por sorpresa.
-      install-command: pip install -e . -r requirements.txt -r requirements-test.txt ruff==0.16.9
+      # torch se instala primero desde el índice CPU: las ruedas CUDA 13 que arrastran
+      # transformers/bitsandbytes (nvidia-*, triton) llenan el disco del runner.
+      install-command: pip install torch --index-url https://download.pytorch.org/whl/cpu && pip install -e . -r requirements.txt -r requirements-test.txt ruff==0.16.9
       ruff-paths: .
       # ruff format --check no formaba parte del CI anterior.
       ruff-format: false
