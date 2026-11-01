@@ -153,10 +153,37 @@ def test_messages_keep_their_own_system_prompt(train: Any) -> None:
 
 @pytest.mark.parametrize(
     ("value", "expected"),
-    [(None, None), ("", None), ("latest", True), ("TRUE", True), ("out/checkpoint-100", "out/checkpoint-100")],
+    [
+        (None, None),
+        ("", None),
+        ("latest", True),
+        ("TRUE", True),
+        ("out/checkpoint-100", "out/checkpoint-100"),
+        # Antes se tomaban como una carpeta llamada "false": Trainer fallaba al buscarla.
+        ("false", None),
+        ("0", None),
+        ("no", None),
+        ("none", None),
+        ("off", None),
+    ],
 )
 def test_resume_from_checkpoint_accepts_latest(train: Any, value: Any, expected: Any) -> None:
     assert train.resolve_resume(value) == expected
+
+
+def test_check_resume_target_fails_fast_without_checkpoints(train: Any, tmp_path: Any) -> None:
+    with pytest.raises(SystemExit, match="checkpoint-N"):
+        train.check_resume_target(True, str(tmp_path))
+    with pytest.raises(SystemExit, match="checkpoint-N"):
+        train.check_resume_target(True, str(tmp_path / "no-existe"))
+    for name in ("checkpoint-9", "checkpoint-100", "checkpoint-abc", "adapter"):
+        (tmp_path / name).mkdir()
+    assert train.latest_checkpoint(str(tmp_path)) == tmp_path / "checkpoint-100"
+    train.check_resume_target(True, str(tmp_path))
+    train.check_resume_target(None, str(tmp_path / "no-existe"))
+    train.check_resume_target(str(tmp_path / "checkpoint-9"), str(tmp_path))
+    with pytest.raises(SystemExit, match="no existe"):
+        train.check_resume_target(str(tmp_path / "checkpoint-7"), str(tmp_path))
 
 
 def _fake_training_arguments(field_names: list[str]) -> type:

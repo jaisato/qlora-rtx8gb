@@ -4,6 +4,7 @@ import argparse
 import copy
 import inspect
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -133,16 +134,47 @@ def apply_cli_overrides(cfg: dict[str, Any], args: argparse.Namespace) -> dict[s
 
 
 def resolve_resume(value: str | None) -> str | bool | None:
-    """`--resume_from_checkpoint`: una ruta, o `true`/`latest` para el último checkpoint.
+    """`--resume_from_checkpoint`: una ruta, `true`/`latest` para el último checkpoint o `false`/`no` para no reanudar.
 
     `Trainer.train` busca el último checkpoint de `output_dir` sólo con `True`;
-    la cadena "true" la trataba como una carpeta llamada así y fallaba.
+    la cadena "true" la trataba como una carpeta llamada así y fallaba (y
+    "false" también: una carpeta llamada así).
     """
     if value is None or not value.strip():
         return None
-    if value.strip().lower() in {"true", "latest", "last", "1", "yes"}:
+    lowered = value.strip().lower()
+    if lowered in {"true", "latest", "last", "1", "yes"}:
         return True
+    if lowered in {"false", "0", "no", "none", "off"}:
+        return None
     return value
+
+
+def latest_checkpoint(output_dir: str) -> Path | None:
+    """Último `checkpoint-N` de `output_dir` (el mismo que elige `Trainer.train` con `True`), o None."""
+    out = Path(output_dir)
+    if not out.is_dir():
+        return None
+    found = [p for p in out.iterdir() if p.is_dir() and re.fullmatch(r"checkpoint-[0-9]+", p.name)]
+    if not found:
+        return None
+    return max(found, key=lambda p: int(p.name.split("-", 1)[1]))
+
+
+def check_resume_target(resume: str | bool | None, output_dir: str) -> None:
+    """Falla pronto, antes de cargar tokenizer, datos y modelo, si no hay desde dónde reanudar.
+
+    Con `True` y sin ningún `checkpoint-N` en `output_dir`, `Trainer.train` lanzaba
+    ValueError tras varios minutos de carga (FileNotFoundError si el directorio
+    no existía); con una ruta inexistente, lo mismo.
+    """
+    if resume is True:
+        latest = latest_checkpoint(output_dir)
+        if latest is None:
+            raise SystemExit(f"--resume_from_checkpoint latest: no hay ningún checkpoint-N en {output_dir}")
+        print(f"Reanudando desde {latest}")
+    elif isinstance(resume, str) and not Path(resume).is_dir():
+        raise SystemExit(f"--resume_from_checkpoint: no existe la carpeta {resume}")
 
 
 def parse_args() -> argparse.Namespace:
@@ -162,7 +194,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--resume_from_checkpoint",
         default=None,
-        help="Carpeta checkpoint-N, o 'latest' para reanudar desde el último de output_dir",
+        help="Carpeta checkpoint-N, 'latest' para reanudar desde el último de output_dir o 'false' para no reanudar",
     )
     parser.add_argument("--trust_remote_code", action="store_true")
     parser.add_argument("--train_on_inputs", action="store_true")
@@ -630,6 +662,8 @@ def main() -> None:
     output_dir = str(cfg["training"]["output_dir"])
     Path(output_dir).mkdir(parents=True, exist_ok=True)
     save_effective_config(cfg, output_dir)
+    resume = resolve_resume(args.resume_from_checkpoint)
+    check_resume_target(resume, output_dir)
 
     print_hardware_banner()
     if not torch.cuda.is_available():
@@ -668,7 +702,7 @@ def main() -> None:
         trainer_kwargs["tokenizer"] = tokenizer
 
     trainer = Trainer(**trainer_kwargs)
-    trainer.train(resume_from_checkpoint=resolve_resume(args.resume_from_checkpoint))
+    trainer.train(resume_from_checkpoint=resume)
 
     # Guarda adaptador PEFT y tokenizer. Es lo que debes versionar/compartir.
     adapter_dir = Path(output_dir) / "adapter"
