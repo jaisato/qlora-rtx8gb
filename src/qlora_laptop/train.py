@@ -132,6 +132,19 @@ def apply_cli_overrides(cfg: dict[str, Any], args: argparse.Namespace) -> dict[s
     return cfg
 
 
+def resolve_resume(value: str | None) -> str | bool | None:
+    """`--resume_from_checkpoint`: una ruta, o `true`/`latest` para el último checkpoint.
+
+    `Trainer.train` busca el último checkpoint de `output_dir` sólo con `True`;
+    la cadena "true" la trataba como una carpeta llamada así y fallaba.
+    """
+    if value is None or not value.strip():
+        return None
+    if value.strip().lower() in {"true", "latest", "last", "1", "yes"}:
+        return True
+    return value
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="QLoRA SFT para una GPU NVIDIA laptop de 8 GB VRAM")
     parser.add_argument("--config", default="configs/rtx8gb_llama3_2_3b.yaml", help="Ruta YAML de configuración")
@@ -146,7 +159,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--learning_rate", type=float, default=None)
     parser.add_argument("--lora_r", type=int, default=None)
     parser.add_argument("--seed", type=int, default=None)
-    parser.add_argument("--resume_from_checkpoint", default=None)
+    parser.add_argument(
+        "--resume_from_checkpoint",
+        default=None,
+        help="Carpeta checkpoint-N, o 'latest' para reanudar desde el último de output_dir",
+    )
     parser.add_argument("--trust_remote_code", action="store_true")
     parser.add_argument("--train_on_inputs", action="store_true")
     return parser.parse_args()
@@ -309,6 +326,12 @@ def tokenize_messages_record(record: dict[str, Any], tokenizer: Any, data_cfg: d
     messages = clean_messages(record.get("messages") or [])
     if not messages:
         return None
+    # El mismo system por defecto que los registros prompt/response: infer.py
+    # siempre manda uno (--system), así que entrenar estas conversaciones sin
+    # él era otro prompt distinto del que el adaptador recibe al generar.
+    system = record.get("system") or data_cfg.get("default_system_prompt")
+    if system and messages[0]["role"] != "system" and str(system).strip():
+        messages = [{"role": "system", "content": str(system).strip()}, *messages]
 
     train_on_inputs = bool(data_cfg.get("train_on_inputs", False))
     max_seq_length = int(data_cfg["max_seq_length"])
@@ -559,7 +582,6 @@ def make_training_args(cfg: dict[str, Any], has_eval: bool, compute_dtype: torch
         "tf32": tf32_supported(),
         "gradient_checkpointing": bool(cfg["model"].get("gradient_checkpointing", True)),
         "remove_unused_columns": False,
-        "save_safetensors": True,
         "logging_strategy": "steps",
         "save_strategy": "steps",
         "max_grad_norm": 0.3,
@@ -646,7 +668,7 @@ def main() -> None:
         trainer_kwargs["tokenizer"] = tokenizer
 
     trainer = Trainer(**trainer_kwargs)
-    trainer.train(resume_from_checkpoint=args.resume_from_checkpoint)
+    trainer.train(resume_from_checkpoint=resolve_resume(args.resume_from_checkpoint))
 
     # Guarda adaptador PEFT y tokenizer. Es lo que debes versionar/compartir.
     adapter_dir = Path(output_dir) / "adapter"

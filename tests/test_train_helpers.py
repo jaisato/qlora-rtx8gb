@@ -129,6 +129,36 @@ def test_messages_with_train_on_inputs_keep_single_bos(train: Any) -> None:
     assert out["input_ids"].count(1) == 1
 
 
+def test_messages_get_the_default_system_prompt_like_prompt_records(train: Any) -> None:
+    tok = FakeTokenizer(chat_template="x")
+    cfg = {**DATA_CFG, "default_system_prompt": "Sé breve."}
+    convo = {"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]}
+    as_messages = train.tokenize_messages_record(convo, tok, cfg)
+    as_prompt = train.tokenize_prompt_response({"prompt": "a", "response": "b"}, tok, cfg)
+    assert as_messages == as_prompt
+    assert "<system>Sé breve." in "".join(chr(i) for i in as_messages["input_ids"])
+
+
+def test_messages_keep_their_own_system_prompt(train: Any) -> None:
+    tok = FakeTokenizer(chat_template="x")
+    cfg = {**DATA_CFG, "default_system_prompt": "Sé breve."}
+    convo = {"messages": [
+        {"role": "system", "content": "Propio."},
+        {"role": "user", "content": "a"},
+        {"role": "assistant", "content": "b"},
+    ]}
+    text = "".join(chr(i) for i in train.tokenize_messages_record(convo, tok, cfg)["input_ids"])
+    assert "Propio." in text and "Sé breve." not in text
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(None, None), ("", None), ("latest", True), ("TRUE", True), ("out/checkpoint-100", "out/checkpoint-100")],
+)
+def test_resume_from_checkpoint_accepts_latest(train: Any, value: Any, expected: Any) -> None:
+    assert train.resolve_resume(value) == expected
+
+
 def _fake_training_arguments(field_names: list[str]) -> type:
     params = [inspect.Parameter(n, inspect.Parameter.KEYWORD_ONLY, default=None) for n in field_names]
 
