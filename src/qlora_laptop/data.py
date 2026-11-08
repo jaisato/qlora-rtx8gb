@@ -60,3 +60,24 @@ def render_chat(tokenizer: Any, messages: list[dict[str, str]], add_generation_p
     if add_generation_prompt:
         parts.append("### Asistente:\n")
     return "\n".join(parts)
+
+
+def stop_token_ids(generation_config: Any, tokenizer: Any) -> list[int] | None:
+    """Ids que terminan la generación: los de `generation_config` más el EOS del tokenizador.
+
+    `generate(eos_token_id=tokenizer.eos_token_id)` **sustituye** la lista que trae el
+    `generation_config.json` del modelo: Llama 3.x Instruct declara [128001, 128008,
+    128009] (<|end_of_text|>, <|eom_id|>, <|eot_id|>) y Qwen2.5 Instruct [151645, 151643].
+    Con solo el EOS del tokenizador, un modelo que cierra con otro de ellos seguía
+    generando hasta `max_new_tokens`, y `skip_special_tokens` escondía el token de cierre
+    en medio del texto sobrante.
+    """
+    configured = getattr(generation_config, "eos_token_id", None)
+    candidates = [configured] if isinstance(configured, int) else list(configured or [])
+    candidates.append(getattr(tokenizer, "eos_token_id", None))
+    ids: list[int] = []
+    for value in candidates:
+        if isinstance(value, int) and not isinstance(value, bool) and value not in ids:
+            ids.append(value)
+    return ids or None
+

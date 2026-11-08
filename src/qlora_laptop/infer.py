@@ -13,7 +13,7 @@ import torch
 from peft import PeftConfig, PeftModel
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
-from qlora_laptop.data import render_chat
+from qlora_laptop.data import render_chat, stop_token_ids
 
 
 def parse_args() -> argparse.Namespace:
@@ -61,7 +61,8 @@ def infer_once(model: Any, tokenizer: Any, prompt: str, args: argparse.Namespace
         "do_sample": do_sample,
         "repetition_penalty": args.repetition_penalty,
         "pad_token_id": tokenizer.pad_token_id,
-        "eos_token_id": tokenizer.eos_token_id,
+        # Los EOS del modelo y el del tokenizador, no solo este último (ver stop_token_ids).
+        "eos_token_id": stop_token_ids(getattr(model, "generation_config", None), tokenizer),
     }
     if do_sample:
         gen_kwargs["temperature"] = args.temperature
