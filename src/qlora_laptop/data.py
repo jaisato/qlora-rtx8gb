@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
+import hashlib
+import json
+import random
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 
@@ -81,3 +84,34 @@ def stop_token_ids(generation_config: Any, tokenizer: Any) -> list[int] | None:
             ids.append(value)
     return ids or None
 
+
+def record_fingerprint(record: dict[str, Any]) -> str:
+    """Huella del registro completo (claves ordenadas): dos copias exactas dan la misma."""
+    canonical = json.dumps(record, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def grouped_split_indices(fingerprints: Sequence[str], test_size: float, seed: int) -> tuple[list[int], list[int]]:
+    """Índices de train y de validación con las copias exactas de un registro juntas.
+
+    `train_test_split` reparte filas: un JSONL con registros repetidos (exportaciones
+    concatenadas, ejemplos duplicados a mano) dejaba copias a los dos lados y la
+    `eval_loss` medía en parte ejemplos de entrenamiento. Aquí se reparten los
+    registros distintos, barajados con `seed`; `test_size` es la fracción de ellos que
+    va a validación.
+    """
+    distinct = sorted(set(fingerprints))
+    if len(distinct) < 2:
+        raise ValueError("validation_split necesita al menos dos registros distintos")
+    random.Random(seed).shuffle(distinct)
+    n_eval = min(max(1, round(test_size * len(distinct))), len(distinct) - 1)
+    held_out = set(distinct[:n_eval])
+    train_idx = [i for i, fp in enumerate(fingerprints) if fp not in held_out]
+    eval_idx = [i for i, fp in enumerate(fingerprints) if fp in held_out]
+    return train_idx, eval_idx
+
+
+def indices_not_in(fingerprints: Sequence[str], excluded: Iterable[str]) -> list[int]:
+    """Índices de los registros cuya huella no está en `excluded`."""
+    excluded_set = set(excluded)
+    return [i for i, fp in enumerate(fingerprints) if fp not in excluded_set]

@@ -1,6 +1,15 @@
 from types import SimpleNamespace
 
-from qlora_laptop.data import clean_messages, render_chat, stop_token_ids
+import pytest
+
+from qlora_laptop.data import (
+    clean_messages,
+    grouped_split_indices,
+    indices_not_in,
+    record_fingerprint,
+    render_chat,
+    stop_token_ids,
+)
 
 
 def test_null_content_is_not_a_training_target_named_none():
@@ -45,3 +54,26 @@ def test_generation_stops_on_every_model_eos_and_the_tokenizer_one():
     assert stop_token_ids(None, SimpleNamespace(eos_token_id=2)) == [2]
     assert stop_token_ids(SimpleNamespace(eos_token_id=None), SimpleNamespace(eos_token_id=None)) is None
 
+
+def test_record_fingerprint_ignores_key_order():
+    assert record_fingerprint({"prompt": "a", "response": "b"}) == record_fingerprint({"response": "b", "prompt": "a"})
+    assert record_fingerprint({"prompt": "a", "response": "b"}) != record_fingerprint({"prompt": "a", "response": "c"})
+
+
+def test_grouped_split_keeps_exact_copies_on_one_side():
+    prints = ["dup"] * 30 + [f"r{i}" for i in range(20)]
+    for seed in range(10):
+        train_idx, eval_idx = grouped_split_indices(prints, 0.2, seed)
+        assert sorted(train_idx + eval_idx) == list(range(len(prints)))
+        assert not {prints[i] for i in train_idx} & {prints[i] for i in eval_idx}
+        assert len({prints[i] for i in eval_idx}) == round(0.2 * 21)
+    assert grouped_split_indices(prints, 0.2, 3) == grouped_split_indices(prints, 0.2, 3)
+
+
+def test_grouped_split_needs_two_distinct_records():
+    with pytest.raises(ValueError, match="dos registros distintos"):
+        grouped_split_indices(["dup"] * 5, 0.2, 0)
+
+
+def test_indices_not_in_drops_records_present_in_train():
+    assert indices_not_in(["a", "b", "c", "b"], {"b"}) == [0, 2]

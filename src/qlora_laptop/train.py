@@ -9,7 +9,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from qlora_laptop.data import clean_messages, render_chat
+from qlora_laptop.data import (
+    clean_messages,
+    grouped_split_indices,
+    indices_not_in,
+    record_fingerprint,
+    render_chat,
+)
 
 # Reduce fragmentación y ruido en portátiles con 8 GB VRAM.
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
@@ -386,6 +392,10 @@ def tokenize_messages_record(record: dict[str, Any], tokenizer: Any, data_cfg: d
         return None
 
     prompt_messages = messages[:last_assistant]
+    # Sin ningún turno user antes de la respuesta (p. ej. [system, assistant]) no hay
+    # pregunta: el ejemplo enseñaba a contestar a nada. Se descarta como los vacíos.
+    if not any(msg["role"] == "user" for msg in prompt_messages):
+        return None
     full_messages = messages[: last_assistant + 1]
     prompt_text = render_chat(tokenizer, prompt_messages, add_generation_prompt=True)
     full_text = render_chat(tokenizer, full_messages, add_generation_prompt=False)
@@ -398,6 +408,30 @@ def tokenize_record(record: dict[str, Any], tokenizer: Any, data_cfg: dict[str, 
         if encoded is not None:
             return encoded
     return tokenize_prompt_response(record, tokenizer, data_cfg)
+
+
+def separate_validation(raw: Any, validation_split: float, seed: int) -> Any:
+    """Train y validación sin el mismo registro a los dos lados.
+
+    - Con `eval_file`, se quitan de la validación los registros que también están, tal
+      cual, en `train_file`: medir la `eval_loss` sobre ejemplos de entrenamiento la
+      vuelve optimista sin que nada lo diga.
+    - Con `validation_split`, las copias exactas de un registro van juntas (ver
+      `grouped_split_indices`); `train_test_split` las repartía por filas.
+    """
+    train_prints = [record_fingerprint(dict(row)) for row in raw["train"]]
+    if "validation" in raw:
+        eval_prints = [record_fingerprint(dict(row)) for row in raw["validation"]]
+        keep = indices_not_in(eval_prints, train_prints)
+        dropped = len(eval_prints) - len(keep)
+        if dropped:
+            print(f"Aviso: {dropped} registros de eval_file también están en train_file; se quitan de la validación.")
+            raw = DatasetDict({"train": raw["train"], "validation": raw["validation"].select(keep)})
+        return raw
+    if validation_split <= 0:
+        return raw
+    train_idx, eval_idx = grouped_split_indices(train_prints, validation_split, seed)
+    return DatasetDict({"train": raw["train"].select(train_idx), "validation": raw["train"].select(eval_idx)})
 
 
 def prepare_datasets(tokenizer: Any, cfg: dict[str, Any]) -> DatasetDict:
@@ -414,10 +448,7 @@ def prepare_datasets(tokenizer: Any, cfg: dict[str, Any]) -> DatasetDict:
         data_files["validation"] = str(eval_file)
     raw = load_dataset("json", data_files=data_files)
 
-    validation_split = float(data_cfg.get("validation_split") or 0.0)
-    if "validation" not in raw and validation_split > 0:
-        split = raw["train"].train_test_split(test_size=validation_split, seed=int(cfg["training"].get("seed", 42)))
-        raw = DatasetDict({"train": split["train"], "validation": split["test"]})
+    raw = separate_validation(raw, float(data_cfg.get("validation_split") or 0.0), int(cfg["training"].get("seed", 42)))
 
     num_proc = int(data_cfg.get("preprocessing_num_proc") or 1)
     cpu_count = os.cpu_count() or 1
