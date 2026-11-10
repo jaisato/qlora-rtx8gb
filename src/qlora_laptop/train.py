@@ -424,6 +424,13 @@ def separate_validation(raw: Any, validation_split: float, seed: int) -> Any:
         eval_prints = [record_fingerprint(dict(row)) for row in raw["validation"]]
         keep = indices_not_in(eval_prints, train_prints)
         dropped = len(eval_prints) - len(keep)
+        if eval_prints and not keep:
+            # P. ej. el mismo fichero en las dos claves. El split vacío llegaba a
+            # prepare_datasets, que culpaba al formato del JSONL y a max_seq_length.
+            raise ValueError(
+                f"Los {dropped} registros de eval_file están también en train_file: no queda nada que validar. "
+                "Usa un eval_file con ejemplos que no estén en train_file o quita data.eval_file."
+            )
         if dropped:
             print(f"Aviso: {dropped} registros de eval_file también están en train_file; se quitan de la validación.")
             raw = DatasetDict({"train": raw["train"], "validation": raw["validation"].select(keep)})

@@ -100,6 +100,10 @@ def grouped_split_indices(fingerprints: Sequence[str], test_size: float, seed: i
     registros distintos, barajados con `seed`; `test_size` es la fracción de ellos que
     va a validación.
     """
+    # `train_test_split` rechazaba un float fuera de (0, 1); sin esta comprobación, un
+    # `validation_split: 20` dejaba un solo registro para entrenar sin decir nada.
+    if not 0 < test_size < 1:
+        raise ValueError(f"validation_split={test_size} debe ser una fracción entre 0 y 1 (sin incluirlos)")
     distinct = sorted(set(fingerprints))
     if len(distinct) < 2:
         raise ValueError("validation_split necesita al menos dos registros distintos")

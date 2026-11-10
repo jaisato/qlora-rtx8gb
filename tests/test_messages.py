@@ -75,5 +75,14 @@ def test_grouped_split_needs_two_distinct_records():
         grouped_split_indices(["dup"] * 5, 0.2, 0)
 
 
+def test_grouped_split_rejects_a_fraction_outside_zero_and_one():
+    # `train_test_split` rechazaba un float fuera de (0, 1). Un `validation_split: 20`
+    # escrito por "20 %" no puede dejar un solo registro para entrenar sin decir nada.
+    prints = [f"r{i}" for i in range(20)]
+    for bad in (1.0, 20.0, 0.0, -0.1, float("nan")):
+        with pytest.raises(ValueError, match="entre 0 y 1"):
+            grouped_split_indices(prints, bad, 0)
+
+
 def test_indices_not_in_drops_records_present_in_train():
     assert indices_not_in(["a", "b", "c", "b"], {"b"}) == [0, 2]

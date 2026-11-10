@@ -262,6 +262,23 @@ def test_eval_file_rows_also_in_train_are_dropped(train: Any, monkeypatch: pytes
     assert out["validation"].rows == [{"prompt": "e", "response": "f"}]
 
 
+def test_eval_file_made_only_of_train_rows_fails_saying_so(train: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    # El mismo fichero en train_file y eval_file: no queda nada que validar. Sin este
+    # error el split vacío llegaba a prepare_datasets, que culpaba al formato del JSONL.
+    monkeypatch.setattr(train, "DatasetDict", dict)
+    rows = [{"prompt": "a", "response": "b"}, {"prompt": "c", "response": "d"}]
+    raw = {"train": _Rows(rows), "validation": _Rows(list(reversed(rows)))}
+    with pytest.raises(ValueError, match="eval_file"):
+        train.separate_validation(raw, 0.0, seed=1)
+
+
+def test_validation_split_must_be_a_fraction(train: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(train, "DatasetDict", dict)
+    rows = [{"prompt": f"p{i}", "response": "y"} for i in range(20)]
+    with pytest.raises(ValueError, match="entre 0 y 1"):
+        train.separate_validation({"train": _Rows(rows)}, 20.0, seed=1)
+
+
 def test_no_validation_requested_leaves_the_data_alone(train: Any) -> None:
     raw = {"train": _Rows([{"prompt": "a", "response": "b"}])}
     assert train.separate_validation(raw, 0.0, seed=1) is raw
