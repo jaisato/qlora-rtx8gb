@@ -218,3 +218,67 @@ def test_tf32_is_only_requested_on_gpus_that_support_it(train: Any, monkeypatch:
         monkeypatch.setattr(train, "tf32_supported", lambda supported=supported: supported)
         args = train.make_training_args(cfg, has_eval=False, compute_dtype=None)
         assert args.kwargs["tf32"] is supported
+
+
+def test_messages_without_a_user_turn_are_not_training_examples(train: Any) -> None:
+    tok = FakeTokenizer(chat_template="x")
+    record = {"messages": [{"role": "system", "content": "s"}, {"role": "assistant", "content": "b"}]}
+    assert train.tokenize_messages_record(record, tok, DATA_CFG) is None
+    ok = {"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]}
+    assert train.tokenize_messages_record(ok, tok, DATA_CFG) is not None
+
+
+class _Rows:
+    """Lo mínimo de un `datasets.Dataset` que usa separate_validation."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+
+    def __iter__(self) -> Any:
+        return iter(self.rows)
+
+    def select(self, indices: list[int]) -> _Rows:
+        return _Rows([self.rows[i] for i in indices])
+
+
+def test_validation_split_keeps_duplicates_together(train: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(train, "DatasetDict", dict)
+    rows = [{"prompt": "dup", "response": "x"}] * 10 + [{"prompt": f"p{i}", "response": "y"} for i in range(9)]
+    out = train.separate_validation({"train": _Rows(rows)}, 0.3, seed=1)
+    train_keys = {r["prompt"] for r in out["train"]}
+    eval_keys = {r["prompt"] for r in out["validation"]}
+    assert not train_keys & eval_keys
+    assert len(out["train"].rows) + len(out["validation"].rows) == len(rows)
+
+
+def test_eval_file_rows_also_in_train_are_dropped(train: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(train, "DatasetDict", dict)
+    shared = {"prompt": "a", "response": "b"}
+    raw = {
+        "train": _Rows([shared, {"prompt": "c", "response": "d"}]),
+        "validation": _Rows([{"response": "b", "prompt": "a"}, {"prompt": "e", "response": "f"}]),
+    }
+    out = train.separate_validation(raw, 0.0, seed=1)
+    assert out["validation"].rows == [{"prompt": "e", "response": "f"}]
+
+
+def test_eval_file_made_only_of_train_rows_fails_saying_so(train: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    # El mismo fichero en train_file y eval_file: no queda nada que validar. Sin este
+    # error el split vacío llegaba a prepare_datasets, que culpaba al formato del JSONL.
+    monkeypatch.setattr(train, "DatasetDict", dict)
+    rows = [{"prompt": "a", "response": "b"}, {"prompt": "c", "response": "d"}]
+    raw = {"train": _Rows(rows), "validation": _Rows(list(reversed(rows)))}
+    with pytest.raises(ValueError, match="eval_file"):
+        train.separate_validation(raw, 0.0, seed=1)
+
+
+def test_validation_split_must_be_a_fraction(train: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(train, "DatasetDict", dict)
+    rows = [{"prompt": f"p{i}", "response": "y"} for i in range(20)]
+    with pytest.raises(ValueError, match="entre 0 y 1"):
+        train.separate_validation({"train": _Rows(rows)}, 20.0, seed=1)
+
+
+def test_no_validation_requested_leaves_the_data_alone(train: Any) -> None:
+    raw = {"train": _Rows([{"prompt": "a", "response": "b"}])}
+    assert train.separate_validation(raw, 0.0, seed=1) is raw

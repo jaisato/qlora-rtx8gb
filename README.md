@@ -56,6 +56,9 @@ También acepta `instruction`/`input`/`output`, `question`/`answer` y `completio
 ```
 
 Por defecto se entrena solo la última respuesta del `assistant`; el prompt queda enmascarado con `-100`.
+Una conversación sin ningún turno `user` antes de esa respuesta se descarta: no hay pregunta que aprender a responder.
+
+Validación: con `data.eval_file`, los registros que también están tal cual en `train_file` se quitan de la validación (con un aviso), y si no queda ninguno el entrenamiento se detiene con un error que lo dice; con `data.validation_split` (una fracción entre 0 y 1), las copias exactas de un registro van siempre al mismo lado, y la fracción se cuenta sobre registros distintos.
 
 En los dos esquemas, si el registro no trae `system`, se usa `data.default_system_prompt`
 (el mismo texto que `inference.py` envía por defecto con `--system`), para que el prompt de

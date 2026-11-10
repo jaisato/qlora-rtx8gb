@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
+import hashlib
+import json
+import random
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 
@@ -60,3 +63,59 @@ def render_chat(tokenizer: Any, messages: list[dict[str, str]], add_generation_p
     if add_generation_prompt:
         parts.append("### Asistente:\n")
     return "\n".join(parts)
+
+
+def stop_token_ids(generation_config: Any, tokenizer: Any) -> list[int] | None:
+    """Ids que terminan la generación: los de `generation_config` más el EOS del tokenizador.
+
+    `generate(eos_token_id=tokenizer.eos_token_id)` **sustituye** la lista que trae el
+    `generation_config.json` del modelo: Llama 3.x Instruct declara [128001, 128008,
+    128009] (<|end_of_text|>, <|eom_id|>, <|eot_id|>) y Qwen2.5 Instruct [151645, 151643].
+    Con solo el EOS del tokenizador, un modelo que cierra con otro de ellos seguía
+    generando hasta `max_new_tokens`, y `skip_special_tokens` escondía el token de cierre
+    en medio del texto sobrante.
+    """
+    configured = getattr(generation_config, "eos_token_id", None)
+    candidates = [configured] if isinstance(configured, int) else list(configured or [])
+    candidates.append(getattr(tokenizer, "eos_token_id", None))
+    ids: list[int] = []
+    for value in candidates:
+        if isinstance(value, int) and not isinstance(value, bool) and value not in ids:
+            ids.append(value)
+    return ids or None
+
+
+def record_fingerprint(record: dict[str, Any]) -> str:
+    """Huella del registro completo (claves ordenadas): dos copias exactas dan la misma."""
+    canonical = json.dumps(record, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def grouped_split_indices(fingerprints: Sequence[str], test_size: float, seed: int) -> tuple[list[int], list[int]]:
+    """Índices de train y de validación con las copias exactas de un registro juntas.
+
+    `train_test_split` reparte filas: un JSONL con registros repetidos (exportaciones
+    concatenadas, ejemplos duplicados a mano) dejaba copias a los dos lados y la
+    `eval_loss` medía en parte ejemplos de entrenamiento. Aquí se reparten los
+    registros distintos, barajados con `seed`; `test_size` es la fracción de ellos que
+    va a validación.
+    """
+    # `train_test_split` rechazaba un float fuera de (0, 1); sin esta comprobación, un
+    # `validation_split: 20` dejaba un solo registro para entrenar sin decir nada.
+    if not 0 < test_size < 1:
+        raise ValueError(f"validation_split={test_size} debe ser una fracción entre 0 y 1 (sin incluirlos)")
+    distinct = sorted(set(fingerprints))
+    if len(distinct) < 2:
+        raise ValueError("validation_split necesita al menos dos registros distintos")
+    random.Random(seed).shuffle(distinct)
+    n_eval = min(max(1, round(test_size * len(distinct))), len(distinct) - 1)
+    held_out = set(distinct[:n_eval])
+    train_idx = [i for i, fp in enumerate(fingerprints) if fp not in held_out]
+    eval_idx = [i for i, fp in enumerate(fingerprints) if fp in held_out]
+    return train_idx, eval_idx
+
+
+def indices_not_in(fingerprints: Sequence[str], excluded: Iterable[str]) -> list[int]:
+    """Índices de los registros cuya huella no está en `excluded`."""
+    excluded_set = set(excluded)
+    return [i for i, fp in enumerate(fingerprints) if fp not in excluded_set]
