@@ -15,6 +15,8 @@ from typing import Any
 
 import pytest
 
+from qlora_laptop.data import encode_generation_prompt, render_chat
+
 HEAVY = ["torch", "yaml", "datasets", "peft", "transformers"]
 
 
@@ -59,7 +61,14 @@ class FakeTokenizer:
         text = "\x01" + "".join(f"<{m['role']}>{m['content']}\x02" for m in messages)
         return text + ("<assistant>" if add_generation_prompt else "")
 
-    def __call__(self, text: str, truncation: bool, max_length: int, padding: bool, add_special_tokens: bool):
+    def __call__(
+        self,
+        text: str,
+        truncation: bool = False,
+        max_length: int | None = None,
+        padding: bool = False,
+        add_special_tokens: bool = True,
+    ):
         ids = ([self.bos_token_id] if add_special_tokens else []) + [ord(c) for c in text]
         if add_special_tokens and self.add_eos_token:
             ids.append(self.eos_token_id)
@@ -103,6 +112,27 @@ def test_plain_text_fallback_does_not_duplicate_tokenizer_eos(train: Any) -> Non
     assert "".join(chr(i) for i in trained[:-1]).endswith("adios\n")
     assert "### Asistente:" not in "".join(chr(i) for i in trained)
     assert chr(trained[0]) == "a"
+
+
+@pytest.mark.parametrize("chat_template", [None, "x"])
+@pytest.mark.parametrize("add_eos_token", [False, True])
+def test_inference_prompt_is_the_masked_prefix_of_the_training_example(
+    train: Any, chat_template: str | None, add_eos_token: bool
+) -> None:
+    # Lo que infer.py manda a generate tiene que ser exactamente lo que el entrenamiento
+    # enmascara antes de la respuesta. Sin plantilla y con add_eos_token=True, el prompt de
+    # inferencia acababa en un EOS que el ejemplo de entrenamiento no tiene en esa posición.
+    tok = FakeTokenizer(chat_template=chat_template, add_eos_token=add_eos_token)
+    out = train.tokenize_prompt_response({"prompt": "hola", "response": "adios"}, tok, DATA_CFG)
+    prompt_text = render_chat(tok, [{"role": "user", "content": "hola"}], add_generation_prompt=True)
+
+    prompt = encode_generation_prompt(tok, prompt_text)
+
+    n = len(prompt["input_ids"])
+    assert out["input_ids"][:n] == prompt["input_ids"]
+    assert prompt["attention_mask"] == [1] * n
+    assert out["labels"][:n] == [-100] * n
+    assert chr(out["labels"][n]) == "a"
 
 
 def test_plain_text_messages_do_not_duplicate_tokenizer_eos(train: Any) -> None:

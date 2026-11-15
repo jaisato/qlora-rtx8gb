@@ -13,7 +13,7 @@ import torch
 from peft import PeftConfig, PeftModel
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
-from qlora_laptop.data import render_chat, stop_token_ids
+from qlora_laptop.data import encode_generation_prompt, render_chat, stop_token_ids
 
 
 def parse_args() -> argparse.Namespace:
@@ -51,10 +51,13 @@ def render_prompt(tokenizer: Any, system: str | None, prompt: str) -> str:
 
 def infer_once(model: Any, tokenizer: Any, prompt: str, args: argparse.Namespace) -> str:
     text = render_prompt(tokenizer, args.system, prompt)
-    # La plantilla de chat ya incluye el BOS; añadir otro no es lo que vio el
-    # modelo en el entrenamiento.
-    encoded = tokenizer(text, return_tensors="pt", add_special_tokens=not getattr(tokenizer, "chat_template", None))
-    encoded = {k: v.to(model.device) for k, v in encoded.items()}
+    # Los mismos tokens con los que empieza el ejemplo de entrenamiento: sin un segundo BOS
+    # cuando la plantilla ya lo escribe, y sin el EOS que un tokenizador con
+    # add_eos_token=True pone al final del prompt (ver encode_generation_prompt).
+    encoded = {
+        key: torch.tensor([ids], device=model.device)
+        for key, ids in encode_generation_prompt(tokenizer, text).items()
+    }
     do_sample = args.temperature > 0
     gen_kwargs = {
         "max_new_tokens": args.max_new_tokens,
