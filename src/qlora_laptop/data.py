@@ -65,6 +65,26 @@ def render_chat(tokenizer: Any, messages: list[dict[str, str]], add_generation_p
     return "\n".join(parts)
 
 
+def encode_generation_prompt(tokenizer: Any, text: str) -> dict[str, list[int]]:
+    """Tokens del prompt de inferencia, iguales al principio del ejemplo con el que se entrenó.
+
+    Con plantilla de chat, la plantilla ya escribe sus tokens especiales (el BOS incluido) y no
+    se añade ninguno. Sin plantilla, el tokenizador pone el BOS, y uno configurado con
+    `add_eos_token=True` (algunos Llama) pone además un EOS al final del texto. En el
+    entrenamiento ese EOS sólo cierra la respuesta (ver `tokenize_text_pair` en train.py); al
+    generar quedaba detrás de "### Asistente:" y el modelo tenía que continuar a partir de un fin
+    de secuencia que nunca vio en esa posición.
+    """
+    templated = bool(getattr(tokenizer, "chat_template", None))
+    encoded = tokenizer(text, add_special_tokens=not templated)
+    input_ids = list(encoded["input_ids"])
+    attention_mask = list(encoded.get("attention_mask") or [1] * len(input_ids))
+    eos_id = getattr(tokenizer, "eos_token_id", None)
+    if not templated and eos_id is not None and input_ids and input_ids[-1] == eos_id:
+        input_ids, attention_mask = input_ids[:-1], attention_mask[:-1]
+    return {"input_ids": input_ids, "attention_mask": attention_mask}
+
+
 def stop_token_ids(generation_config: Any, tokenizer: Any) -> list[int] | None:
     """Ids que terminan la generación: los de `generation_config` más el EOS del tokenizador.
 

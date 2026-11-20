@@ -21,7 +21,11 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\install_windows_cuda.ps1
 ```
 
-Si el comando de PyTorch falla por driver/CUDA, cambia `cu128` por `cu126` en el script de instalación o usa el selector oficial de PyTorch.
+Los scripts instalan torch 2.13.0 desde los índices de PyTorch `cu129` (Linux) y `cu126` (Windows, donde `cu129` solo
+publica ruedas hasta torch 2.9): las versiones anteriores tienen avisos de
+seguridad abiertos (CVE-2026-24747 en 2.7, CVE-2026-4538 en 2.10 y CVE-2025-3000 hasta 2.12) y el índice `cu128` no
+publicaba torch posterior a 2.11.0 (octubre de 2026). Si el comando falla por driver/CUDA, usa el selector oficial de PyTorch para elegir
+otro índice que publique torch 2.13.0 o posterior para tu sistema y cámbialo en el script de instalación.
 
 ## 2. Login de Hugging Face
 
