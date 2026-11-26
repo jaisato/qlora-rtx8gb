@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from qlora_laptop.data import (
+    DEFAULT_SYSTEM_PROMPT,
+    TRAINING_PROMPT_FILE,
     clean_messages,
     grouped_split_indices,
     indices_not_in,
@@ -54,7 +56,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_seq_length": 1024,
         "preprocessing_num_proc": 4,
         "train_on_inputs": False,
-        "default_system_prompt": "Eres un asistente útil, preciso y conciso.",
+        "default_system_prompt": DEFAULT_SYSTEM_PROMPT,
     },
     "lora": {
         "r": 8,
@@ -704,6 +706,12 @@ def make_training_args(cfg: dict[str, Any], has_eval: bool, compute_dtype: torch
     return TrainingArguments(**kwargs)
 
 
+def save_training_prompt(cfg: dict[str, Any], adapter_dir: str | Path) -> None:
+    """Guarda junto al adaptador el system por defecto del entrenamiento (ver resolve_system_prompt)."""
+    payload = {"default_system_prompt": cfg["data"].get("default_system_prompt")}
+    (Path(adapter_dir) / TRAINING_PROMPT_FILE).write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
 def save_effective_config(cfg: dict[str, Any], output_dir: str) -> None:
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -764,6 +772,7 @@ def main() -> None:
     adapter_dir.mkdir(parents=True, exist_ok=True)
     trainer.model.save_pretrained(adapter_dir, safe_serialization=True)
     tokenizer.save_pretrained(adapter_dir)
+    save_training_prompt(cfg, adapter_dir)
     trainer.save_state()
     print(f"\nEntrenamiento terminado. Adaptador guardado en: {adapter_dir}")
 

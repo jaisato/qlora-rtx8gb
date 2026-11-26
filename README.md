@@ -68,9 +68,11 @@ Una conversación sin ningún turno `user` antes de esa respuesta se descarta: n
 
 Validación: con `data.eval_file`, los registros que también están tal cual en `train_file` se quitan de la validación (con un aviso), y si no queda ninguno el entrenamiento se detiene con un error que lo dice; con `data.validation_split` (una fracción entre 0 y 1), las copias exactas de un registro van siempre al mismo lado, y la fracción se cuenta sobre registros distintos.
 
-En los dos esquemas, si el registro no trae `system`, se usa `data.default_system_prompt`
-(el mismo texto que `inference.py` envía por defecto con `--system`), para que el prompt de
-entrenamiento y el de inferencia coincidan. Pon `default_system_prompt: null` si no quieres ninguno.
+En los dos esquemas, si el registro no trae `system`, se usa `data.default_system_prompt`.
+`train.py` lo guarda junto al adaptador (`training_prompt.json`) e `inference.py` envía ese mismo
+texto si no le pasas `--system`, para que el prompt de entrenamiento y el de inferencia coincidan.
+Pon `default_system_prompt: null` si no quieres ninguno; `--system "..."` lo sustituye al inferir y
+`--system ""` lo quita.
 
 Para reanudar un entrenamiento cortado: `--resume_from_checkpoint latest` (último `checkpoint-N`
 de `output_dir`; si no hay ninguno, el script se detiene con un aviso antes de cargar el modelo) o la

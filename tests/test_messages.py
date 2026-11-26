@@ -3,12 +3,15 @@ from types import SimpleNamespace
 import pytest
 
 from qlora_laptop.data import (
+    DEFAULT_SYSTEM_PROMPT,
+    TRAINING_PROMPT_FILE,
     clean_messages,
     grouped_split_indices,
     indices_not_in,
     read_jsonl,
     record_fingerprint,
     render_chat,
+    resolve_system_prompt,
     stop_token_ids,
 )
 
@@ -125,3 +128,24 @@ def test_grouped_split_rejects_a_fraction_outside_zero_and_one():
 
 def test_indices_not_in_drops_records_present_in_train():
     assert indices_not_in(["a", "b", "c", "b"], {"b"}) == [0, 2]
+
+
+def test_inference_system_prompt_is_the_one_used_in_training(tmp_path):
+    out = tmp_path / "out"
+    adapter = out / "adapter"
+    adapter.mkdir(parents=True)
+    # Adaptador sin nada guardado ni effective_config.yaml: el texto por defecto de siempre.
+    assert resolve_system_prompt(None, adapter) == DEFAULT_SYSTEM_PROMPT
+    # Adaptador anterior a training_prompt.json: el effective_config.yaml de su output_dir.
+    (out / "effective_config.yaml").write_text("data:\n  default_system_prompt: null\n", encoding="utf-8")
+    assert resolve_system_prompt(None, adapter) is None
+    (out / "effective_config.yaml").write_text("data:\n  default_system_prompt: |\n    Sé breve.\n", encoding="utf-8")
+    assert resolve_system_prompt(None, adapter) == "Sé breve."
+    # Lo que train.py guarda junto al adaptador manda sobre el effective_config.yaml.
+    (adapter / TRAINING_PROMPT_FILE).write_text('{"default_system_prompt": null}', encoding="utf-8")
+    assert resolve_system_prompt(None, adapter) is None
+    (adapter / TRAINING_PROMPT_FILE).write_text('{"default_system_prompt": " Responde en inglés. "}', encoding="utf-8")
+    assert resolve_system_prompt(None, adapter) == "Responde en inglés."
+    # --system explícito gana siempre; "" es sin system.
+    assert resolve_system_prompt("Otro.", adapter) == "Otro."
+    assert resolve_system_prompt("", adapter) is None

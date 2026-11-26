@@ -7,6 +7,38 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
+DEFAULT_SYSTEM_PROMPT = "Eres un asistente útil, preciso y conciso."
+# Junto al adaptador: el system por defecto con el que se entrenó, para que infer.py lo repita.
+TRAINING_PROMPT_FILE = "training_prompt.json"
+
+
+def resolve_system_prompt(cli_system: str | None, adapter_dir: str | Path) -> str | None:
+    """System prompt para inferir: el de `--system` o, si no se pasa, el del entrenamiento.
+
+    `--system` tenía por defecto un texto fijo, el `default_system_prompt` de los configs. Con
+    otro valor en el YAML, o con `default_system_prompt: null` (lo que propone el README para
+    entrenar sin system), la inferencia mandaba un system que el adaptador nunca vio. train.py
+    guarda el valor usado en `TRAINING_PROMPT_FILE`; para adaptadores anteriores se lee el
+    `effective_config.yaml` de su output_dir. Se recorta como al entrenar; vacío es sin system.
+    """
+    if cli_system is not None:
+        return cli_system.strip() or None
+    adapter = Path(adapter_dir)
+    saved = adapter / TRAINING_PROMPT_FILE
+    if saved.is_file():
+        stored = json.loads(saved.read_text(encoding="utf-8"))
+        if isinstance(stored, dict) and "default_system_prompt" in stored:
+            return str(stored["default_system_prompt"] or "").strip() or None
+    effective = adapter.parent / "effective_config.yaml"
+    if effective.is_file():
+        import yaml
+
+        cfg = yaml.safe_load(effective.read_text(encoding="utf-8")) or {}
+        data_cfg = cfg.get("data") if isinstance(cfg, dict) else None
+        if isinstance(data_cfg, dict) and "default_system_prompt" in data_cfg:
+            return str(data_cfg["default_system_prompt"] or "").strip() or None
+    return DEFAULT_SYSTEM_PROMPT
+
 
 def read_jsonl(path: str | Path) -> list[dict[str, Any]]:
     """Registros de un JSONL tal cual, cada uno con sus propias claves.

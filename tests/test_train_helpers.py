@@ -306,3 +306,12 @@ def test_validation_split_must_be_a_fraction(train: Any) -> None:
 def test_no_validation_requested_leaves_the_data_alone(train: Any) -> None:
     raw = {"train": [{"prompt": "a", "response": "b"}]}
     assert train.separate_validation(raw, 0.0, seed=1) is raw
+
+
+def test_training_saves_its_system_prompt_next_to_the_adapter(train: Any, tmp_path: Any) -> None:
+    from qlora_laptop.data import resolve_system_prompt
+
+    for value in (None, "Sé breve."):
+        train.save_training_prompt({"data": {"default_system_prompt": value}}, tmp_path)
+        assert resolve_system_prompt(None, tmp_path) == value
+    assert train.DEFAULT_CONFIG["data"]["default_system_prompt"] == resolve_system_prompt(None, tmp_path / "nada")

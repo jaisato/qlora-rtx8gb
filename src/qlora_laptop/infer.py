@@ -13,7 +13,12 @@ import torch
 from peft import PeftConfig, PeftModel
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
-from qlora_laptop.data import encode_generation_prompt, render_chat, stop_token_ids
+from qlora_laptop.data import (
+    encode_generation_prompt,
+    render_chat,
+    resolve_system_prompt,
+    stop_token_ids,
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -21,7 +26,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--adapter_dir", default="outputs/llama3_2_3b_qlora/adapter", help="Carpeta del adaptador")
     parser.add_argument("--base_model", default=None, help="Modelo base; si se omite, se lee de adapter_config.json")
     parser.add_argument("--prompt", default=None, help="Prompt de usuario. Si se omite, se lee stdin o modo interactivo.")
-    parser.add_argument("--system", default="Eres un asistente útil, preciso y conciso.")
+    parser.add_argument(
+        "--system",
+        default=None,
+        help="System prompt. Por defecto, el default_system_prompt con el que se entrenó el adaptador; '' para ninguno.",
+    )
     parser.add_argument("--max_new_tokens", type=int, default=256)
     parser.add_argument("--temperature", type=float, default=0.7)
     parser.add_argument("--top_p", type=float, default=0.9)
@@ -117,6 +126,7 @@ def load_model_and_tokenizer(args: argparse.Namespace) -> tuple[Any, Any]:
 
 def main() -> None:
     args = parse_args()
+    args.system = resolve_system_prompt(args.system, args.adapter_dir)
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA no está disponible. La inferencia 4-bit está pensada para GPU NVIDIA.")
     model, tokenizer = load_model_and_tokenizer(args)
