@@ -53,6 +53,10 @@ Guarda tus datos en JSONL. Se soportan dos esquemas.
 
 También acepta `instruction`/`input`/`output`, `question`/`answer` y `completion`.
 
+Cada línea se interpreta por separado: en un mismo fichero, y entre `train_file` y `eval_file`, se pueden
+mezclar los dos esquemas y claves opcionales como `system`. Una línea que no sea un objeto JSON detiene la
+carga diciendo su número.
+
 ### Chat messages
 
 ```jsonl

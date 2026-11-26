@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import copy
 import inspect
+import json
 import os
 import re
 from dataclasses import dataclass
@@ -13,6 +14,7 @@ from qlora_laptop.data import (
     clean_messages,
     grouped_split_indices,
     indices_not_in,
+    read_jsonl,
     record_fingerprint,
     render_chat,
 )
@@ -23,7 +25,7 @@ os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True,max_s
 
 import torch
 import yaml
-from datasets import DatasetDict, load_dataset
+from datasets import Dataset, DatasetDict
 from peft import LoraConfig, TaskType, get_peft_model, prepare_model_for_kbit_training
 from transformers import (
     AutoModelForCausalLM,
@@ -410,7 +412,9 @@ def tokenize_record(record: dict[str, Any], tokenizer: Any, data_cfg: dict[str, 
     return tokenize_prompt_response(record, tokenizer, data_cfg)
 
 
-def separate_validation(raw: Any, validation_split: float, seed: int) -> Any:
+def separate_validation(
+    raw: dict[str, list[dict[str, Any]]], validation_split: float, seed: int
+) -> dict[str, list[dict[str, Any]]]:
     """Train y validación sin el mismo registro a los dos lados.
 
     - Con `eval_file`, se quitan de la validación los registros que también están, tal
@@ -419,9 +423,9 @@ def separate_validation(raw: Any, validation_split: float, seed: int) -> Any:
     - Con `validation_split`, las copias exactas de un registro van juntas (ver
       `grouped_split_indices`); `train_test_split` las repartía por filas.
     """
-    train_prints = [record_fingerprint(dict(row)) for row in raw["train"]]
+    train_prints = [record_fingerprint(record) for record in raw["train"]]
     if "validation" in raw:
-        eval_prints = [record_fingerprint(dict(row)) for row in raw["validation"]]
+        eval_prints = [record_fingerprint(record) for record in raw["validation"]]
         keep = indices_not_in(eval_prints, train_prints)
         dropped = len(eval_prints) - len(keep)
         if eval_prints and not keep:
@@ -433,12 +437,27 @@ def separate_validation(raw: Any, validation_split: float, seed: int) -> Any:
             )
         if dropped:
             print(f"Aviso: {dropped} registros de eval_file también están en train_file; se quitan de la validación.")
-            raw = DatasetDict({"train": raw["train"], "validation": raw["validation"].select(keep)})
+            raw = {"train": raw["train"], "validation": [raw["validation"][i] for i in keep]}
         return raw
     if validation_split <= 0:
         return raw
     train_idx, eval_idx = grouped_split_indices(train_prints, validation_split, seed)
-    return DatasetDict({"train": raw["train"].select(train_idx), "validation": raw["train"].select(eval_idx)})
+    return {
+        "train": [raw["train"][i] for i in train_idx],
+        "validation": [raw["train"][i] for i in eval_idx],
+    }
+
+
+RECORD_COLUMN = "record"
+
+
+def records_dataset(records: list[dict[str, Any]]) -> Dataset:
+    """Dataset de una sola columna de texto con el JSON de cada registro.
+
+    Un esquema fijo, el mismo para train y validación, que no depende de qué claves trae
+    cada registro: `tokenize_record` lo interpreta después con `json.loads`.
+    """
+    return Dataset.from_dict({RECORD_COLUMN: [json.dumps(record, ensure_ascii=False) for record in records]})
 
 
 def prepare_datasets(tokenizer: Any, cfg: dict[str, Any]) -> DatasetDict:
@@ -450,12 +469,13 @@ def prepare_datasets(tokenizer: Any, cfg: dict[str, Any]) -> DatasetDict:
     if eval_file and not eval_file.exists():
         raise FileNotFoundError(f"No existe eval_file: {eval_file}")
 
-    data_files: dict[str, str] = {"train": str(train_file)}
+    records = {"train": read_jsonl(train_file)}
     if eval_file:
-        data_files["validation"] = str(eval_file)
-    raw = load_dataset("json", data_files=data_files)
-
-    raw = separate_validation(raw, float(data_cfg.get("validation_split") or 0.0), int(cfg["training"].get("seed", 42)))
+        records["validation"] = read_jsonl(eval_file)
+    records = separate_validation(
+        records, float(data_cfg.get("validation_split") or 0.0), int(cfg["training"].get("seed", 42))
+    )
+    raw = DatasetDict({split_name: records_dataset(split_records) for split_name, split_records in records.items()})
 
     num_proc = int(data_cfg.get("preprocessing_num_proc") or 1)
     cpu_count = os.cpu_count() or 1
@@ -467,11 +487,8 @@ def prepare_datasets(tokenizer: Any, cfg: dict[str, Any]) -> DatasetDict:
 
     def batch_tokenize(batch: dict[str, list[Any]]) -> dict[str, list[list[int]]]:
         out = {"input_ids": [], "attention_mask": [], "labels": []}
-        keys = list(batch.keys())
-        batch_size = len(batch[keys[0]]) if keys else 0
-        for i in range(batch_size):
-            record = {k: batch[k][i] for k in keys}
-            encoded = tokenize_record(record, tokenizer, data_cfg)
+        for line in batch[RECORD_COLUMN]:
+            encoded = tokenize_record(json.loads(line), tokenizer, data_cfg)
             if encoded is None:
                 continue
             out["input_ids"].append(encoded["input_ids"])
