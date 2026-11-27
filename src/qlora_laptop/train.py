@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import copy
 import inspect
+import json
 import os
 import re
 from dataclasses import dataclass
@@ -10,9 +11,12 @@ from pathlib import Path
 from typing import Any
 
 from qlora_laptop.data import (
+    DEFAULT_SYSTEM_PROMPT,
+    TRAINING_PROMPT_FILE,
     clean_messages,
     grouped_split_indices,
     indices_not_in,
+    read_jsonl,
     record_fingerprint,
     render_chat,
 )
@@ -23,7 +27,7 @@ os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True,max_s
 
 import torch
 import yaml
-from datasets import DatasetDict, load_dataset
+from datasets import Dataset, DatasetDict
 from peft import LoraConfig, TaskType, get_peft_model, prepare_model_for_kbit_training
 from transformers import (
     AutoModelForCausalLM,
@@ -52,7 +56,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_seq_length": 1024,
         "preprocessing_num_proc": 4,
         "train_on_inputs": False,
-        "default_system_prompt": "Eres un asistente útil, preciso y conciso.",
+        "default_system_prompt": DEFAULT_SYSTEM_PROMPT,
     },
     "lora": {
         "r": 8,
@@ -410,7 +414,9 @@ def tokenize_record(record: dict[str, Any], tokenizer: Any, data_cfg: dict[str, 
     return tokenize_prompt_response(record, tokenizer, data_cfg)
 
 
-def separate_validation(raw: Any, validation_split: float, seed: int) -> Any:
+def separate_validation(
+    raw: dict[str, list[dict[str, Any]]], validation_split: float, seed: int
+) -> dict[str, list[dict[str, Any]]]:
     """Train y validación sin el mismo registro a los dos lados.
 
     - Con `eval_file`, se quitan de la validación los registros que también están, tal
@@ -419,9 +425,9 @@ def separate_validation(raw: Any, validation_split: float, seed: int) -> Any:
     - Con `validation_split`, las copias exactas de un registro van juntas (ver
       `grouped_split_indices`); `train_test_split` las repartía por filas.
     """
-    train_prints = [record_fingerprint(dict(row)) for row in raw["train"]]
+    train_prints = [record_fingerprint(record) for record in raw["train"]]
     if "validation" in raw:
-        eval_prints = [record_fingerprint(dict(row)) for row in raw["validation"]]
+        eval_prints = [record_fingerprint(record) for record in raw["validation"]]
         keep = indices_not_in(eval_prints, train_prints)
         dropped = len(eval_prints) - len(keep)
         if eval_prints and not keep:
@@ -433,12 +439,27 @@ def separate_validation(raw: Any, validation_split: float, seed: int) -> Any:
             )
         if dropped:
             print(f"Aviso: {dropped} registros de eval_file también están en train_file; se quitan de la validación.")
-            raw = DatasetDict({"train": raw["train"], "validation": raw["validation"].select(keep)})
+            raw = {"train": raw["train"], "validation": [raw["validation"][i] for i in keep]}
         return raw
     if validation_split <= 0:
         return raw
     train_idx, eval_idx = grouped_split_indices(train_prints, validation_split, seed)
-    return DatasetDict({"train": raw["train"].select(train_idx), "validation": raw["train"].select(eval_idx)})
+    return {
+        "train": [raw["train"][i] for i in train_idx],
+        "validation": [raw["train"][i] for i in eval_idx],
+    }
+
+
+RECORD_COLUMN = "record"
+
+
+def records_dataset(records: list[dict[str, Any]]) -> Dataset:
+    """Dataset de una sola columna de texto con el JSON de cada registro.
+
+    Un esquema fijo, el mismo para train y validación, que no depende de qué claves trae
+    cada registro: `tokenize_record` lo interpreta después con `json.loads`.
+    """
+    return Dataset.from_dict({RECORD_COLUMN: [json.dumps(record, ensure_ascii=False) for record in records]})
 
 
 def prepare_datasets(tokenizer: Any, cfg: dict[str, Any]) -> DatasetDict:
@@ -450,12 +471,13 @@ def prepare_datasets(tokenizer: Any, cfg: dict[str, Any]) -> DatasetDict:
     if eval_file and not eval_file.exists():
         raise FileNotFoundError(f"No existe eval_file: {eval_file}")
 
-    data_files: dict[str, str] = {"train": str(train_file)}
+    records = {"train": read_jsonl(train_file)}
     if eval_file:
-        data_files["validation"] = str(eval_file)
-    raw = load_dataset("json", data_files=data_files)
-
-    raw = separate_validation(raw, float(data_cfg.get("validation_split") or 0.0), int(cfg["training"].get("seed", 42)))
+        records["validation"] = read_jsonl(eval_file)
+    records = separate_validation(
+        records, float(data_cfg.get("validation_split") or 0.0), int(cfg["training"].get("seed", 42))
+    )
+    raw = DatasetDict({split_name: records_dataset(split_records) for split_name, split_records in records.items()})
 
     num_proc = int(data_cfg.get("preprocessing_num_proc") or 1)
     cpu_count = os.cpu_count() or 1
@@ -467,11 +489,8 @@ def prepare_datasets(tokenizer: Any, cfg: dict[str, Any]) -> DatasetDict:
 
     def batch_tokenize(batch: dict[str, list[Any]]) -> dict[str, list[list[int]]]:
         out = {"input_ids": [], "attention_mask": [], "labels": []}
-        keys = list(batch.keys())
-        batch_size = len(batch[keys[0]]) if keys else 0
-        for i in range(batch_size):
-            record = {k: batch[k][i] for k in keys}
-            encoded = tokenize_record(record, tokenizer, data_cfg)
+        for line in batch[RECORD_COLUMN]:
+            encoded = tokenize_record(json.loads(line), tokenizer, data_cfg)
             if encoded is None:
                 continue
             out["input_ids"].append(encoded["input_ids"])
@@ -687,6 +706,12 @@ def make_training_args(cfg: dict[str, Any], has_eval: bool, compute_dtype: torch
     return TrainingArguments(**kwargs)
 
 
+def save_training_prompt(cfg: dict[str, Any], adapter_dir: str | Path) -> None:
+    """Guarda junto al adaptador el system por defecto del entrenamiento (ver resolve_system_prompt)."""
+    payload = {"default_system_prompt": cfg["data"].get("default_system_prompt")}
+    (Path(adapter_dir) / TRAINING_PROMPT_FILE).write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
 def save_effective_config(cfg: dict[str, Any], output_dir: str) -> None:
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -747,6 +772,7 @@ def main() -> None:
     adapter_dir.mkdir(parents=True, exist_ok=True)
     trainer.model.save_pretrained(adapter_dir, safe_serialization=True)
     tokenizer.save_pretrained(adapter_dir)
+    save_training_prompt(cfg, adapter_dir)
     trainer.save_state()
     print(f"\nEntrenamiento terminado. Adaptador guardado en: {adapter_dir}")
 

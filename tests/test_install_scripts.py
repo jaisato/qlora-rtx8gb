@@ -41,3 +41,16 @@ def test_install_script_uses_an_index_that_publishes_its_torch_for_its_system(sc
     published = PUBLISHED.get(version, {}).get(index)
     assert published is not None, f"torch {version} en {index}: comprueba qué publica el índice y añádelo a PUBLISHED"
     assert system in published, f"el índice {index} no publica torch {version} para {system}"
+
+
+def test_windows_script_stops_when_a_native_command_fails() -> None:
+    # $ErrorActionPreference = "Stop" no alcanza a los programas externos en Windows
+    # PowerShell 5.1: sin mirar $LASTEXITCODE, un `pip install torch` fallido seguía con
+    # requirements.txt y dejaba instalado el torch de PyPI, que en Windows no trae CUDA.
+    lines = (ROOT / "install_windows_cuda.ps1").read_text(encoding="utf-8").splitlines()
+    code = [line.strip() for line in lines if line.strip() and not line.strip().startswith("#")]
+    native = [i for i, line in enumerate(code) if re.match(r"(python|pip)\s", line)]
+    assert native, "install_windows_cuda.ps1 ya no ejecuta python ni pip"
+    for i in native:
+        following = code[i + 1] if i + 1 < len(code) else ""
+        assert following.startswith("Assert-NativeSuccess "), f"no se comprueba el código de salida de: {code[i]}"

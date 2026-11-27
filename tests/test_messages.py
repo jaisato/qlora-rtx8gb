@@ -3,11 +3,15 @@ from types import SimpleNamespace
 import pytest
 
 from qlora_laptop.data import (
+    DEFAULT_SYSTEM_PROMPT,
+    TRAINING_PROMPT_FILE,
     clean_messages,
     grouped_split_indices,
     indices_not_in,
+    read_jsonl,
     record_fingerprint,
     render_chat,
+    resolve_system_prompt,
     stop_token_ids,
 )
 
@@ -60,6 +64,44 @@ def test_record_fingerprint_ignores_key_order():
     assert record_fingerprint({"prompt": "a", "response": "b"}) != record_fingerprint({"prompt": "a", "response": "c"})
 
 
+def test_record_fingerprint_treats_a_null_key_as_missing():
+    # Tokenizar con record.get(...) no distingue un null de una clave ausente: es el mismo ejemplo.
+    assert record_fingerprint({"prompt": "a", "response": "b", "system": None}) == record_fingerprint(
+        {"prompt": "a", "response": "b"}
+    )
+    with_null = {"messages": [{"role": "user", "content": "q", "name": None}]}
+    assert record_fingerprint(with_null) == record_fingerprint({"messages": [{"role": "user", "content": "q"}]})
+    assert record_fingerprint({"prompt": "a", "system": ""}) != record_fingerprint({"prompt": "a"})
+
+
+def test_read_jsonl_keeps_each_record_with_its_own_keys(tmp_path):
+    # load_dataset("json") imponía el esquema del primer bloque y abortaba con CastError
+    # cuando un registro posterior (o el eval_file) traía otras claves.
+    path = tmp_path / "train.jsonl"
+    path.write_text(
+        '\ufeff{"prompt": "a", "response": "b"}\n'
+        "\n"
+        '{"system": "s", "messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "r"}]}\n'
+        '{"instruction": "i", "output": "o"}',
+        encoding="utf-8",
+    )
+    assert read_jsonl(path) == [
+        {"prompt": "a", "response": "b"},
+        {"system": "s", "messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "r"}]},
+        {"instruction": "i", "output": "o"},
+    ]
+
+
+def test_read_jsonl_says_which_line_is_wrong(tmp_path):
+    path = tmp_path / "train.jsonl"
+    path.write_text('{"prompt": "a", "response": "b"}\n\n{"prompt": "c",\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="línea 3: no es JSON válido"):
+        read_jsonl(path)
+    path.write_text('["prompt", "response"]\n', encoding="utf-8")
+    with pytest.raises(TypeError, match="línea 1: se esperaba un objeto JSON"):
+        read_jsonl(path)
+
+
 def test_grouped_split_keeps_exact_copies_on_one_side():
     prints = ["dup"] * 30 + [f"r{i}" for i in range(20)]
     for seed in range(10):
@@ -86,3 +128,24 @@ def test_grouped_split_rejects_a_fraction_outside_zero_and_one():
 
 def test_indices_not_in_drops_records_present_in_train():
     assert indices_not_in(["a", "b", "c", "b"], {"b"}) == [0, 2]
+
+
+def test_inference_system_prompt_is_the_one_used_in_training(tmp_path):
+    out = tmp_path / "out"
+    adapter = out / "adapter"
+    adapter.mkdir(parents=True)
+    # Adaptador sin nada guardado ni effective_config.yaml: el texto por defecto de siempre.
+    assert resolve_system_prompt(None, adapter) == DEFAULT_SYSTEM_PROMPT
+    # Adaptador anterior a training_prompt.json: el effective_config.yaml de su output_dir.
+    (out / "effective_config.yaml").write_text("data:\n  default_system_prompt: null\n", encoding="utf-8")
+    assert resolve_system_prompt(None, adapter) is None
+    (out / "effective_config.yaml").write_text("data:\n  default_system_prompt: |\n    Sé breve.\n", encoding="utf-8")
+    assert resolve_system_prompt(None, adapter) == "Sé breve."
+    # Lo que train.py guarda junto al adaptador manda sobre el effective_config.yaml.
+    (adapter / TRAINING_PROMPT_FILE).write_text('{"default_system_prompt": null}', encoding="utf-8")
+    assert resolve_system_prompt(None, adapter) is None
+    (adapter / TRAINING_PROMPT_FILE).write_text('{"default_system_prompt": " Responde en inglés. "}', encoding="utf-8")
+    assert resolve_system_prompt(None, adapter) == "Responde en inglés."
+    # --system explícito gana siempre; "" es sin system.
+    assert resolve_system_prompt("Otro.", adapter) == "Otro."
+    assert resolve_system_prompt("", adapter) is None

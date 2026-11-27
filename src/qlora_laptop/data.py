@@ -4,7 +4,66 @@ import hashlib
 import json
 import random
 from collections.abc import Iterable, Sequence
+from pathlib import Path
 from typing import Any
+
+DEFAULT_SYSTEM_PROMPT = "Eres un asistente útil, preciso y conciso."
+# Junto al adaptador: el system por defecto con el que se entrenó, para que infer.py lo repita.
+TRAINING_PROMPT_FILE = "training_prompt.json"
+
+
+def resolve_system_prompt(cli_system: str | None, adapter_dir: str | Path) -> str | None:
+    """System prompt para inferir: el de `--system` o, si no se pasa, el del entrenamiento.
+
+    `--system` tenía por defecto un texto fijo, el `default_system_prompt` de los configs. Con
+    otro valor en el YAML, o con `default_system_prompt: null` (lo que propone el README para
+    entrenar sin system), la inferencia mandaba un system que el adaptador nunca vio. train.py
+    guarda el valor usado en `TRAINING_PROMPT_FILE`; para adaptadores anteriores se lee el
+    `effective_config.yaml` de su output_dir. Se recorta como al entrenar; vacío es sin system.
+    """
+    if cli_system is not None:
+        return cli_system.strip() or None
+    adapter = Path(adapter_dir)
+    saved = adapter / TRAINING_PROMPT_FILE
+    if saved.is_file():
+        stored = json.loads(saved.read_text(encoding="utf-8"))
+        if isinstance(stored, dict) and "default_system_prompt" in stored:
+            return str(stored["default_system_prompt"] or "").strip() or None
+    effective = adapter.parent / "effective_config.yaml"
+    if effective.is_file():
+        import yaml
+
+        cfg = yaml.safe_load(effective.read_text(encoding="utf-8")) or {}
+        data_cfg = cfg.get("data") if isinstance(cfg, dict) else None
+        if isinstance(data_cfg, dict) and "default_system_prompt" in data_cfg:
+            return str(data_cfg["default_system_prompt"] or "").strip() or None
+    return DEFAULT_SYSTEM_PROMPT
+
+
+def read_jsonl(path: str | Path) -> list[dict[str, Any]]:
+    """Registros de un JSONL tal cual, cada uno con sus propias claves.
+
+    `load_dataset("json")` infería un único esquema con el primer bloque (~10 MB) del primer
+    fichero y obligaba al resto a seguirlo: un registro posterior con una clave que ese bloque
+    no tenía (un `system` opcional, el esquema `messages` en un JSONL de `prompt`/`response`) o
+    un eval_file con otras claves que train_file abortaban la carga con
+    `CastError: column names don't match`. Aquí no se impone esquema: cada registro se
+    interpreta al tokenizar. Las líneas en blanco se ignoran y el BOM de UTF-8 que añaden
+    algunos editores de Windows también.
+    """
+    records: list[dict[str, Any]] = []
+    with open(path, "r", encoding="utf-8-sig") as f:
+        for lineno, line in enumerate(f, start=1):
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"{path}, línea {lineno}: no es JSON válido ({exc.msg})") from exc
+            if not isinstance(record, dict):
+                raise TypeError(f"{path}, línea {lineno}: se esperaba un objeto JSON y hay {type(record).__name__}")
+            records.append(record)
+    return records
 
 
 def clean_messages(messages: Iterable[dict[str, Any]]) -> list[dict[str, str]]:
@@ -105,9 +164,21 @@ def stop_token_ids(generation_config: Any, tokenizer: Any) -> list[int] | None:
     return ids or None
 
 
+def _without_nulls(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _without_nulls(item) for key, item in value.items() if item is not None}
+    if isinstance(value, list):
+        return [_without_nulls(item) for item in value]
+    return value
+
+
 def record_fingerprint(record: dict[str, Any]) -> str:
-    """Huella del registro completo (claves ordenadas): dos copias exactas dan la misma."""
-    canonical = json.dumps(record, sort_keys=True, ensure_ascii=False, default=str)
+    """Huella del registro completo (claves ordenadas): dos copias exactas dan la misma.
+
+    Una clave a null cuenta como ausente, igual que al tokenizar (`record.get(...)`):
+    `{"prompt": "a", "response": "b", "system": null}` es el mismo ejemplo que sin `system`.
+    """
+    canonical = json.dumps(_without_nulls(record), sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
