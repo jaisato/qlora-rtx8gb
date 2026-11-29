@@ -315,3 +315,36 @@ def test_training_saves_its_system_prompt_next_to_the_adapter(train: Any, tmp_pa
         train.save_training_prompt({"data": {"default_system_prompt": value}}, tmp_path)
         assert resolve_system_prompt(None, tmp_path) == value
     assert train.DEFAULT_CONFIG["data"]["default_system_prompt"] == resolve_system_prompt(None, tmp_path / "nada")
+
+
+def test_conversational_prompt_completion_is_trained_as_a_conversation(train: Any) -> None:
+    # El prompt/completion conversacional de TRL: listas de mensajes. Con str() se
+    # entrenaba su repr como pregunta y como respuesta.
+    tok = FakeTokenizer(chat_template="x")
+    record = {
+        "prompt": [{"role": "user", "content": "hola"}],
+        "completion": [{"role": "assistant", "content": "adios"}],
+    }
+    as_messages = {"messages": [*record["prompt"], *record["completion"]]}
+
+    out = train.tokenize_record(record, tok, DATA_CFG)
+
+    assert out == train.tokenize_messages_record(as_messages, tok, DATA_CFG)
+    text = "".join(chr(i) for i in out["input_ids"] if i > 2)
+    assert "'role'" not in text and "[{" not in text
+    trained = [i for i, label in zip(out["input_ids"], out["labels"]) if label != -100]
+    assert "".join(chr(i) for i in trained).startswith("adios")
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"prompt": "hola", "response": ["adios"]},
+        {"prompt": "hola", "response": {"texto": "adios"}},
+        {"prompt": [{"role": "user", "content": "hola"}], "response": "adios"},
+        {"instruction": {"texto": "hola"}, "output": "adios"},
+    ],
+)
+def test_structured_values_are_not_trained_as_their_repr(train: Any, record: dict[str, Any]) -> None:
+    tok = FakeTokenizer(chat_template="x")
+    assert train.tokenize_record(record, tok, DATA_CFG) is None

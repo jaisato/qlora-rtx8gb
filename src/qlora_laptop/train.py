@@ -338,6 +338,15 @@ def tokenize_prompt_response(record: dict[str, Any], tokenizer: Any, data_cfg: d
     response = record.get("response") or record.get("output") or record.get("answer") or record.get("completion")
     if prompt is None or response is None:
         return None
+    if isinstance(prompt, (list, dict)) or isinstance(response, (list, dict)):
+        # El prompt/completion conversacional de TRL trae listas de mensajes. Con
+        # `str()` se entrenaba su repr («[{'role': 'user', 'content': ...}]») como
+        # pregunta y como respuesta, sin ningún aviso. Si los dos son listas, es una
+        # conversación: se entrena como `messages` (solo la última respuesta del
+        # assistant). Cualquier otra estructura no es un ejemplo de texto.
+        if isinstance(prompt, list) and isinstance(response, list):
+            return tokenize_messages_record({**record, "messages": [*prompt, *response]}, tokenizer, data_cfg)
+        return None
 
     prompt = str(prompt).strip()
     response = str(response).strip()
