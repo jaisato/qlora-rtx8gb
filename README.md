@@ -52,6 +52,10 @@ Guarda tus datos en JSONL. Se soportan dos esquemas.
 ```
 
 También acepta `instruction`/`input`/`output`, `question`/`answer` y `completion`.
+`prompt` y `completion` pueden ser también listas de mensajes (el prompt/completion
+conversacional de TRL): se entrenan como una conversación `messages`, con la pérdida solo
+en la última respuesta del `assistant`. Una lista o un objeto en cualquier otro campo de
+texto descarta el registro en lugar de entrenarse como su representación en texto.
 
 Cada línea se interpreta por separado: en un mismo fichero, y entre `train_file` y `eval_file`, se pueden
 mezclar los dos esquemas y claves opcionales como `system`. Una línea que no sea un objeto JSON detiene la

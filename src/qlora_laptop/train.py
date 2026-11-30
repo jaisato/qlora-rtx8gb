@@ -338,10 +338,21 @@ def tokenize_prompt_response(record: dict[str, Any], tokenizer: Any, data_cfg: d
     response = record.get("response") or record.get("output") or record.get("answer") or record.get("completion")
     if prompt is None or response is None:
         return None
+    if isinstance(prompt, (list, dict)) or isinstance(response, (list, dict)):
+        # El prompt/completion conversacional de TRL trae listas de mensajes. Con
+        # `str()` se entrenaba su repr («[{'role': 'user', 'content': ...}]») como
+        # pregunta y como respuesta, sin ningún aviso. Si los dos son listas, es una
+        # conversación: se entrena como `messages` (solo la última respuesta del
+        # assistant). Cualquier otra estructura no es un ejemplo de texto.
+        if isinstance(prompt, list) and isinstance(response, list):
+            return tokenize_messages_record({**record, "messages": [*prompt, *response]}, tokenizer, data_cfg)
+        return None
 
     prompt = str(prompt).strip()
     response = str(response).strip()
     if record.get("input"):
+        if isinstance(record["input"], (list, dict)):
+            return None  # el contexto tampoco se entrena como su repr
         prompt = f"{prompt}\n\nContexto:\n{str(record['input']).strip()}"
     if not prompt or not response:
         return None
@@ -407,6 +418,10 @@ def tokenize_messages_record(record: dict[str, Any], tokenizer: Any, data_cfg: d
 
 
 def tokenize_record(record: dict[str, Any], tokenizer: Any, data_cfg: dict[str, Any]) -> dict[str, list[int]] | None:
+    if record.get("system") and isinstance(record["system"], (list, dict)):
+        # `system` es texto en los dos esquemas; con `str()` se entrenaba su repr
+        # como prompt de sistema. Vacío ([] o {}) sigue contando como ausente.
+        return None
     if record.get("messages") is not None:
         encoded = tokenize_messages_record(record, tokenizer, data_cfg)
         if encoded is not None:
