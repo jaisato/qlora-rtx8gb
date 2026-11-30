@@ -351,6 +351,8 @@ def tokenize_prompt_response(record: dict[str, Any], tokenizer: Any, data_cfg: d
     prompt = str(prompt).strip()
     response = str(response).strip()
     if record.get("input"):
+        if isinstance(record["input"], (list, dict)):
+            return None  # el contexto tampoco se entrena como su repr
         prompt = f"{prompt}\n\nContexto:\n{str(record['input']).strip()}"
     if not prompt or not response:
         return None
@@ -416,6 +418,10 @@ def tokenize_messages_record(record: dict[str, Any], tokenizer: Any, data_cfg: d
 
 
 def tokenize_record(record: dict[str, Any], tokenizer: Any, data_cfg: dict[str, Any]) -> dict[str, list[int]] | None:
+    if record.get("system") and isinstance(record["system"], (list, dict)):
+        # `system` es texto en los dos esquemas; con `str()` se entrenaba su repr
+        # como prompt de sistema. Vacío ([] o {}) sigue contando como ausente.
+        return None
     if record.get("messages") is not None:
         encoded = tokenize_messages_record(record, tokenizer, data_cfg)
         if encoded is not None:

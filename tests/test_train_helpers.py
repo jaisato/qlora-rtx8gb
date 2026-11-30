@@ -343,8 +343,27 @@ def test_conversational_prompt_completion_is_trained_as_a_conversation(train: An
         {"prompt": "hola", "response": {"texto": "adios"}},
         {"prompt": [{"role": "user", "content": "hola"}], "response": "adios"},
         {"instruction": {"texto": "hola"}, "output": "adios"},
+        {"prompt": "hola", "input": ["a", "b"], "response": "adios"},
+        {"prompt": "hola", "input": {"k": "v"}, "response": "adios"},
+        {"prompt": "hola", "system": ["s"], "response": "adios"},
+        {"messages": [{"role": "user", "content": "hola"}, {"role": "assistant", "content": "adios"}], "system": {"k": "v"}},
+        {
+            "prompt": [{"role": "user", "content": "hola"}],
+            "completion": [{"role": "assistant", "content": "adios"}],
+            "system": ["s"],
+        },
     ],
 )
 def test_structured_values_are_not_trained_as_their_repr(train: Any, record: dict[str, Any]) -> None:
     tok = FakeTokenizer(chat_template="x")
     assert train.tokenize_record(record, tok, DATA_CFG) is None
+
+
+def test_empty_structured_placeholders_still_count_as_absent(train: Any) -> None:
+    # `"input": []` o `"system": {}` no aportan texto: el registro se entrena igual que sin ellos.
+    tok = FakeTokenizer(chat_template="x")
+    plain = {"prompt": "hola", "response": "adios"}
+
+    assert train.tokenize_record({**plain, "input": [], "system": {}}, tok, DATA_CFG) == train.tokenize_record(
+        plain, tok, DATA_CFG
+    )
