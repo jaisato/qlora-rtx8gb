@@ -183,3 +183,7 @@ outputs/.../adapter/
 ```
 
 Esa carpeta contiene los pesos LoRA, configuración PEFT y tokenizer. Es la opción recomendada para versionar o compartir. No dupliques el modelo base salvo que tengas permiso y espacio.
+
+## Licencia
+
+[MIT](LICENSE).
